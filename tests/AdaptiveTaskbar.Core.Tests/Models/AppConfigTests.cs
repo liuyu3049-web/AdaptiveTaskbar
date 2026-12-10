@@ -11,6 +11,7 @@ public sealed class AppConfigTests
         var cfg = AppConfigStore.Load(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json"));
         Assert.True(cfg.Enabled);
         Assert.Equal(TaskbarAppearanceMode.Clear, cfg.DesktopStyle);
+        Assert.Equal(DesktopTextMode.Auto, cfg.DesktopTextMode);
         Assert.Equal(160, cfg.TransitionDurationMs);
         Assert.Equal(300, cfg.PollIntervalMs);
         Assert.Equal(0.42, cfg.LuminanceHighThreshold);

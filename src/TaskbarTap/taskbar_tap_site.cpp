@@ -297,10 +297,14 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::OnVisualTreeChange(
                     HandleTaskbarFrameAdded(element.Handle);
                 } else if (Contains(element.Type, L"SystemTrayFrame")) {
                     HandleLazyChildAdded(element.Handle, element.Name, true);
+                } else if (Contains(element.Type, L"AdaptiveTextBlock")) {
+                    HandleLazyChildAdded(element.Handle, element.Name, true);
                 }
             }
             if (element.Name && (std::wcscmp(element.Name, L"BackgroundFill") == 0 ||
-                                 std::wcscmp(element.Name, L"BackgroundStroke") == 0)) {
+                                 std::wcscmp(element.Name, L"BackgroundStroke") == 0 ||
+                                 Contains(element.Name, L"Language") ||
+                                 Contains(element.Name, L"Input"))) {
                 HandleLazyChildAdded(element.Handle, element.Name, false);
             }
         } else if (mutationType == VisualMutationType::Remove) {
@@ -520,6 +524,7 @@ void TaskbarTapSite::RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept {
         if (tb.system_tray_fe2) {
             tb.system_tray_fe2->put_RequestedTheme(tb.saved_tray_theme_original ? tb.original_tray_theme : ElementTheme::Default);
         }
+        RestoreImeElements(tb);
         if (tb.taskbar_hwnd) {
             ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Default, 0);
         }
@@ -529,7 +534,7 @@ void TaskbarTapSite::RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept {
 
 void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFrame& frame) noexcept {
     try {
-        if (!tb.bg_fill_ui || !tb.bg_stroke_ui || !tb.system_tray_fe2) {
+        if (!tb.bg_fill_ui || !tb.bg_stroke_ui || !tb.system_tray_fe2 || tb.ime_text_blocks.empty()) {
             PopulateTaskbarChildren(tb);
         }
         CaptureOriginalsIfMissing(tb);
@@ -549,6 +554,7 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
         if (tb.system_tray_fe2) {
             tb.system_tray_fe2->put_RequestedTheme(theme);
         }
+        ApplyThemeToImeElements(tb, theme);
 
         if (tb.bg_stroke_ui) {
             tb.bg_stroke_ui->put_Opacity(hideBorder ? 0.0 : tb.original_stroke_opacity);
@@ -587,12 +593,65 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
             if (tb.taskbar_hwnd) {
                 ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Solid, frame.color_argb);
             }
+        } else if (mode == TaskbarAppearanceMode::Acrylic || mode == TaskbarAppearanceMode::Blur) {
+            // Use native WinUI HostBackdrop AcrylicBrush instead of legacy Win32 AccentPolicy
+            // which renders pitch-black on Windows 11 24H2/26H2 XAML islands.
+            uint8_t a = static_cast<uint8_t>((frame.color_argb >> 24) & 0xFFu);
+            uint8_t r = static_cast<uint8_t>((frame.color_argb >> 16) & 0xFFu);
+            uint8_t g = static_cast<uint8_t>((frame.color_argb >> 8) & 0xFFu);
+            uint8_t b = static_cast<uint8_t>(frame.color_argb & 0xFFu);
+            WinUIColor tint{255, r, g, b};
+            double tintOpacity = static_cast<double>(a) / 255.0;
+
+            if (!tb.reusable_acrylic_brush) {
+                auto factory = GetAcrylicBrushFactory();
+                if (factory) {
+                    ComPtr<IInspectable> inner;
+                    ComPtr<IAcrylicBrush> ab;
+                    if (SUCCEEDED(factory->CreateInstance(nullptr, inner.Put(), ab.Put())) && ab) {
+                        ComPtr<IBrush> brushIface;
+                        ComPtr<IXamlCompositionBrushBase> comp;
+                        if (SUCCEEDED(ab->QueryInterface(IID_IBrush, brushIface.PutVoid())) && brushIface) {
+                            ab->QueryInterface(IID_IXamlCompositionBrushBase, comp.PutVoid());
+                            tb.reusable_acrylic_brush = std::move(ab);
+                            tb.reusable_acrylic_brush_iface = std::move(brushIface);
+                            tb.reusable_acrylic_comp = std::move(comp);
+                        }
+                    }
+                }
+            }
+
+            if (tb.reusable_acrylic_brush && tb.bg_fill_shape && tb.reusable_acrylic_brush_iface) {
+                tb.reusable_acrylic_brush->put_BackgroundSource(AcrylicBackgroundSource::HostBackdrop);
+                tb.reusable_acrylic_brush->put_AlwaysUseFallback(FALSE);
+                tb.reusable_acrylic_brush->put_TintColor(tint);
+                tb.reusable_acrylic_brush->put_TintOpacity(tintOpacity);
+                if (tb.reusable_acrylic_comp) {
+                    tb.reusable_acrylic_comp->put_FallbackColor(tint);
+                }
+                tb.bg_fill_shape->put_Fill(tb.reusable_acrylic_brush_iface.Get());
+                if (tb.bg_fill_ui) {
+                    tb.bg_fill_ui->put_Opacity(1.0);
+                }
+                if (tb.taskbar_hwnd) {
+                    ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Clear, 0);
+                }
+            } else {
+                // Fallback if AcrylicBrush activation fails
+                if (tb.bg_fill_ui) {
+                    tb.bg_fill_ui->put_Opacity(0.0);
+                }
+                if (tb.taskbar_hwnd) {
+                    ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Clear, 0);
+                }
+            }
         } else {
+            // Clear mode: hide XAML BackgroundFill and set transparent Win32 host layer
             if (tb.bg_fill_ui) {
                 tb.bg_fill_ui->put_Opacity(0.0);
             }
             if (tb.taskbar_hwnd) {
-                ApplyWindowAccent(tb.taskbar_hwnd, mode, frame.color_argb);
+                ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Clear, 0);
             }
         }
     } catch (...) {
@@ -726,9 +785,16 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* 
     if (!found) return;
 
     // Directly attach the newly added element instead of depending solely on DFS
-    if (isSystemTray) {
-        snapshot.system_tray_handle = handle;
-        insp->QueryInterface(IID_IFrameworkElement2, snapshot.system_tray_fe2.PutVoid());
+    if (isSystemTray && !(elemName && (Contains(elemName, L"Language") || Contains(elemName, L"Input")))) {
+        std::wstring cls = GetRuntimeClassNameStr(insp.Get());
+        if (cls.find(L"SystemTrayFrame") != std::wstring::npos) {
+            snapshot.system_tray_handle = handle;
+            insp->QueryInterface(IID_IFrameworkElement2, snapshot.system_tray_fe2.PutVoid());
+        }
+        ComPtr<IDependencyObject> depObj;
+        if (SUCCEEDED(insp->QueryInterface(IID_IDependencyObject, depObj.PutVoid())) && depObj) {
+            CollectImeElementsInSubtree(snapshot, depObj.Get());
+        }
     } else if (elemName && std::wcscmp(elemName, L"BackgroundFill") == 0) {
         snapshot.bg_fill_handle = handle;
         insp->QueryInterface(IID_IUIElement, snapshot.bg_fill_ui.PutVoid());
@@ -736,6 +802,11 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* 
     } else if (elemName && std::wcscmp(elemName, L"BackgroundStroke") == 0) {
         snapshot.bg_stroke_handle = handle;
         insp->QueryInterface(IID_IUIElement, snapshot.bg_stroke_ui.PutVoid());
+    } else {
+        ComPtr<IDependencyObject> depObj;
+        if (SUCCEEDED(insp->QueryInterface(IID_IDependencyObject, depObj.PutVoid())) && depObj) {
+            CollectImeElementsInSubtree(snapshot, depObj.Get());
+        }
     }
 
     CaptureOriginalsIfMissing(snapshot);
@@ -841,7 +912,7 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
     stack.push_back(root);
 
     int visited = 0;
-    while (!stack.empty() && visited < 2048) {
+    while (!stack.empty() && visited < 4096) {
         ComPtr<IDependencyObject> node = std::move(stack.back());
         stack.pop_back();
         ++visited;
@@ -852,15 +923,20 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
             node->QueryInterface(IID_IShape, tb.bg_fill_shape.PutVoid());
         } else if (!tb.bg_stroke_ui && name == L"BackgroundStroke") {
             node->QueryInterface(IID_IUIElement, tb.bg_stroke_ui.PutVoid());
-        } else if (!tb.system_tray_fe2) {
+        } else if (name.find(L"Language") != std::wstring::npos ||
+                   name.find(L"InputIndicator") != std::wstring::npos ||
+                   name.find(L"Input") != std::wstring::npos ||
+                   name.find(L"Ime") != std::wstring::npos) {
+            CollectImeElementsInSubtree(tb, node.Get());
+        } else {
             std::wstring cls = GetRuntimeClassNameStr(node.Get());
-            if (cls.find(L"SystemTrayFrame") != std::wstring::npos) {
+            if (!tb.system_tray_fe2 && cls.find(L"SystemTrayFrame") != std::wstring::npos) {
                 node->QueryInterface(IID_IFrameworkElement2, tb.system_tray_fe2.PutVoid());
+            } else if (cls.find(L"AdaptiveTextBlock") != std::wstring::npos ||
+                       cls.find(L"Language") != std::wstring::npos ||
+                       cls.find(L"Input") != std::wstring::npos) {
+                CollectImeElementsInSubtree(tb, node.Get());
             }
-        }
-
-        if (tb.bg_fill_ui && tb.bg_stroke_ui && tb.system_tray_fe2) {
-            break;
         }
 
         int32_t count = 0;
@@ -871,6 +947,130 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
                     stack.push_back(std::move(child));
                 }
             }
+        }
+    }
+}
+
+void TaskbarTapSite::CollectImeElementsInSubtree(TrackedTaskbar& tb, IDependencyObject* subtreeRoot) noexcept {
+    auto vth = GetVisualTreeHelper();
+    if (!subtreeRoot || !vth) return;
+
+    std::vector<ComPtr<IDependencyObject>> stack;
+    ComPtr<IDependencyObject> start;
+    subtreeRoot->AddRef();
+    start.Attach(subtreeRoot);
+    stack.push_back(std::move(start));
+
+    int visited = 0;
+    while (!stack.empty() && visited < 256) {
+        ComPtr<IDependencyObject> node = std::move(stack.back());
+        stack.pop_back();
+        ++visited;
+
+        void* id = GetComIdentity(node.Get());
+
+        ComPtr<ITextBlock> textBlock;
+        if (SUCCEEDED(node->QueryInterface(IID_ITextBlock, textBlock.PutVoid())) && textBlock) {
+            bool exists = false;
+            for (const auto& existing : tb.ime_text_blocks) {
+                if (existing.identity == id) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                TrackedImeTextBlock item;
+                item.identity = id;
+                item.text_block = textBlock;
+                textBlock->get_Foreground(item.original_foreground.Put());
+                if (SUCCEEDED(node->QueryInterface(IID_IFrameworkElement2, item.fe2.PutVoid())) && item.fe2) {
+                    item.fe2->get_RequestedTheme(&item.original_theme);
+                }
+                tb.ime_text_blocks.push_back(std::move(item));
+            }
+        } else {
+            ComPtr<IFrameworkElement2> fe2;
+            if (SUCCEEDED(node->QueryInterface(IID_IFrameworkElement2, fe2.PutVoid())) && fe2) {
+                bool exists = false;
+                for (const auto& existing : tb.ime_containers) {
+                    if (existing.identity == id) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists) {
+                    TrackedImeContainer c;
+                    c.identity = id;
+                    c.fe2 = fe2;
+                    fe2->get_RequestedTheme(&c.original_theme);
+                    tb.ime_containers.push_back(std::move(c));
+                }
+            }
+        }
+
+        int32_t count = 0;
+        if (SUCCEEDED(vth->GetChildrenCount(node.Get(), &count)) && count > 0) {
+            for (int32_t i = 0; i < count; ++i) {
+                ComPtr<IDependencyObject> child;
+                if (SUCCEEDED(vth->GetChild(node.Get(), i, child.Put())) && child) {
+                    stack.push_back(std::move(child));
+                }
+            }
+        }
+    }
+}
+
+void TaskbarTapSite::ApplyThemeToImeElements(TrackedTaskbar& tb, ElementTheme theme) noexcept {
+    if (theme == ElementTheme::Default) {
+        RestoreImeElements(tb);
+        return;
+    }
+
+    auto factory = GetSolidBrushFactory();
+    if (factory) {
+        if (!tb.white_text_brush) {
+            ComPtr<ISolidColorBrush> b;
+            if (SUCCEEDED(factory->CreateInstanceWithColor({255, 255, 255, 255}, b.Put())) && b) {
+                b->QueryInterface(IID_IBrush, tb.white_text_brush.PutVoid());
+            }
+        }
+        if (!tb.black_text_brush) {
+            ComPtr<ISolidColorBrush> b;
+            if (SUCCEEDED(factory->CreateInstanceWithColor({255, 20, 20, 20}, b.Put())) && b) {
+                b->QueryInterface(IID_IBrush, tb.black_text_brush.PutVoid());
+            }
+        }
+    }
+
+    IBrush* fg = (theme == ElementTheme::Dark) ? tb.white_text_brush.Get() : tb.black_text_brush.Get();
+
+    for (auto& c : tb.ime_containers) {
+        if (c.fe2) {
+            c.fe2->put_RequestedTheme(theme);
+        }
+    }
+    for (auto& item : tb.ime_text_blocks) {
+        if (item.fe2) {
+            item.fe2->put_RequestedTheme(theme);
+        }
+        if (item.text_block && fg) {
+            item.text_block->put_Foreground(fg);
+        }
+    }
+}
+
+void TaskbarTapSite::RestoreImeElements(TrackedTaskbar& tb) noexcept {
+    for (auto& c : tb.ime_containers) {
+        if (c.fe2) {
+            c.fe2->put_RequestedTheme(c.original_theme);
+        }
+    }
+    for (auto& item : tb.ime_text_blocks) {
+        if (item.fe2) {
+            item.fe2->put_RequestedTheme(item.original_theme);
+        }
+        if (item.text_block && item.original_foreground) {
+            item.text_block->put_Foreground(item.original_foreground.Get());
         }
     }
 }
@@ -943,6 +1143,29 @@ ComPtr<ISolidColorBrushFactory> TaskbarTapSite::GetSolidBrushFactory() noexcept 
         solid_brush_factory_ = created;
     }
     return solid_brush_factory_;
+}
+
+ComPtr<IAcrylicBrushFactory> TaskbarTapSite::GetAcrylicBrushFactory() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (acrylic_brush_factory_) return acrylic_brush_factory_;
+    }
+
+    static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Media.AcrylicBrush";
+    HSTRING hstr = nullptr;
+    if (FAILED(WindowsCreateString(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hstr))) {
+        return {};
+    }
+    ComPtr<IAcrylicBrushFactory> created;
+    HRESULT hr = RoGetActivationFactory(hstr, IID_IAcrylicBrushFactory, created.PutVoid());
+    WindowsDeleteString(hstr);
+    if (FAILED(hr) || !created) return {};
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!acrylic_brush_factory_) {
+        acrylic_brush_factory_ = created;
+    }
+    return acrylic_brush_factory_;
 }
 
 void* TaskbarTapSite::GetComIdentity(IUnknown* unk) noexcept {

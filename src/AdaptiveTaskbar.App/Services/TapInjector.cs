@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using AdaptiveTaskbar.App.Native;
 
 namespace AdaptiveTaskbar.App.Services;
@@ -42,13 +43,13 @@ internal sealed class TapInjector
         }
 
         var initFn = Marshal.GetDelegateForFunctionPointer<NativeMethods.InitializeXamlDiagnosticsExDelegate>(proc);
-        string fullPath = Path.GetFullPath(tapDllPath);
+        string loadPath = PrepareShadowCopy(Path.GetFullPath(tapDllPath));
 
         int hr = initFn(
             "VisualDiagConnection1",
             explorerPid,
             string.Empty,
-            fullPath,
+            loadPath,
             ClsidTaskbarTapSite,
             string.Empty);
 
@@ -65,5 +66,40 @@ internal sealed class TapInjector
         };
 
         return new TapInjectionResult(false, hr, hint);
+    }
+
+    // Shadow-copy TaskbarTap.dll by content hash so explorer.exe never locks dist\TaskbarTap.dll during updates.
+    private static string PrepareShadowCopy(string sourceDllPath)
+    {
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(sourceDllPath);
+            string hash = Convert.ToHexString(SHA256.HashData(bytes))[..12].ToLowerInvariant();
+            string cacheDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AdaptiveTaskbar",
+                "tap_cache");
+            Directory.CreateDirectory(cacheDir);
+
+            // Best-effort cleanup of older unlocked copies
+            foreach (string oldFile in Directory.EnumerateFiles(cacheDir, "TaskbarTap_*.dll"))
+            {
+                if (!oldFile.EndsWith($"_{hash}.dll", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Delete(oldFile); } catch { /* locked by current explorer */ }
+                }
+            }
+
+            string shadowPath = Path.Combine(cacheDir, $"TaskbarTap_{hash}.dll");
+            if (!File.Exists(shadowPath))
+            {
+                File.WriteAllBytes(shadowPath, bytes);
+            }
+            return shadowPath;
+        }
+        catch
+        {
+            return sourceDllPath;
+        }
     }
 }

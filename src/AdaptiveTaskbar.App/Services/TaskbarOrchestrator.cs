@@ -12,6 +12,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
     {
         public MonitorEvaluationKind Kind { get; set; } = MonitorEvaluationKind.Desktop;
         public TaskbarThemeMode CurrentTheme { get; set; } = TaskbarThemeMode.Default;
+        public TaskbarThemeMode LastDesktopWallpaperTheme { get; set; } = TaskbarThemeMode.Dark;
         public RgbColor? LastSampledColor { get; set; }
         public ColorTransitionController Transition { get; set; }
         public TapCommandFrame? LastSentFrame { get; set; }
@@ -229,7 +230,8 @@ internal sealed class TaskbarOrchestrator : IDisposable
 
             if (!_config.Enabled)
             {
-                ApplyDesktopStyle(snapshot.TaskbarHwnd, state, forcePush);
+                var disabledEval = new MonitorEvaluationResult(MonitorEvaluationKind.Desktop, 0, null, FreezeSampling: false, OccludingRects: [], IsExcluded: false);
+                ApplyDesktopStyle(snapshot, disabledEval, state, forcePush);
                 continue;
             }
 
@@ -253,7 +255,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
                 state.CurrentTheme = TaskbarThemeMode.Default;
                 state.LastSampledColor = null;
                 state.Transition.Reset();
-                ApplyDesktopStyle(snapshot.TaskbarHwnd, state, forcePush);
+                ApplyDesktopStyle(snapshot, eval, state, forcePush);
                 continue;
             }
 
@@ -305,22 +307,52 @@ internal sealed class TaskbarOrchestrator : IDisposable
         _animationTimer.Enabled = anyAnimating;
     }
 
-    private void ApplyDesktopStyle(nint taskbarHwnd, MonitorRuntimeState state, bool forcePush)
+    private void ApplyDesktopStyle(
+        MonitorSnapshot snapshot,
+        MonitorEvaluationResult eval,
+        MonitorRuntimeState state,
+        bool forcePush)
     {
+        if (_config.DesktopTextMode == DesktopTextMode.Auto && !eval.FreezeSampling)
+        {
+            var strip = DominantColorExtractor.ComputeSamplingStrip(snapshot.MonitorBounds, snapshot.TaskbarBounds, snapshot.Edge);
+            var sampled = _sampler.SampleStrip(strip, eval.OccludingRects);
+            if (sampled.HasValue)
+            {
+                state.LastDesktopWallpaperTheme = LuminanceThemeDecider.DecideTheme(
+                    sampled.Value,
+                    state.LastDesktopWallpaperTheme,
+                    _config.LuminanceHighThreshold,
+                    _config.LuminanceLowThreshold,
+                    _config.LuminanceInitialThreshold);
+            }
+        }
+
+        TaskbarThemeMode desktopTheme = _config.DesktopStyle == TaskbarAppearanceMode.Default
+            ? TaskbarThemeMode.Default
+            : _config.DesktopTextMode switch
+            {
+                DesktopTextMode.Auto => state.LastDesktopWallpaperTheme,
+                DesktopTextMode.White => TaskbarThemeMode.Dark,
+                DesktopTextMode.Black => TaskbarThemeMode.Light,
+                _ => TaskbarThemeMode.Default
+            };
+
+        bool isLightSurface = desktopTheme == TaskbarThemeMode.Light;
         uint colorArgb = _config.DesktopStyle switch
         {
-            TaskbarAppearanceMode.Acrylic => 0x66000000u,
-            TaskbarAppearanceMode.Blur => 0x33000000u,
+            TaskbarAppearanceMode.Acrylic => isLightSurface ? 0x8AF4F7FCu : 0x781C2028u,
+            TaskbarAppearanceMode.Blur => isLightSurface ? 0x26FFFFFFu : 0x22202630u,
             _ => 0x00000000u
         };
 
         var frame = new TapCommandFrame(
             TapCommandType.SetTaskbarStyle,
             _config.DesktopStyle,
-            TaskbarThemeMode.Default,
+            desktopTheme,
             HideBorder: _config.DesktopStyle != TaskbarAppearanceMode.Default,
             ColorArgb: colorArgb,
-            TargetHwnd: unchecked((ulong)taskbarHwnd));
+            TargetHwnd: unchecked((ulong)snapshot.TaskbarHwnd));
 
         SendIfChanged(state, frame, forcePush);
     }

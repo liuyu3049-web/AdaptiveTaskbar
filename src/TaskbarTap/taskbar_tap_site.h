@@ -17,6 +17,20 @@ constexpr GUID CLSID_TaskbarTapSite =
 
 extern std::atomic<long> g_dllRefCount;
 
+struct TrackedImeTextBlock {
+    void* identity = nullptr;
+    xaml_abi::ComPtr<xaml_abi::ITextBlock> text_block;
+    xaml_abi::ComPtr<xaml_abi::IFrameworkElement2> fe2;
+    xaml_abi::ComPtr<xaml_abi::IBrush> original_foreground;
+    xaml_abi::ElementTheme original_theme = xaml_abi::ElementTheme::Default;
+};
+
+struct TrackedImeContainer {
+    void* identity = nullptr;
+    xaml_abi::ComPtr<xaml_abi::IFrameworkElement2> fe2;
+    xaml_abi::ElementTheme original_theme = xaml_abi::ElementTheme::Default;
+};
+
 struct TrackedTaskbar {
     HWND taskbar_hwnd = nullptr;
     xaml_abi::InstanceHandle frame_handle = 0;
@@ -33,6 +47,14 @@ struct TrackedTaskbar {
     xaml_abi::ComPtr<xaml_abi::IUIElement> bg_stroke_ui;
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrush> reusable_solid_brush;
     xaml_abi::ComPtr<xaml_abi::IBrush> reusable_solid_brush_iface;
+    xaml_abi::ComPtr<xaml_abi::IAcrylicBrush> reusable_acrylic_brush;
+    xaml_abi::ComPtr<xaml_abi::IBrush> reusable_acrylic_brush_iface;
+    xaml_abi::ComPtr<xaml_abi::IXamlCompositionBrushBase> reusable_acrylic_comp;
+    xaml_abi::ComPtr<xaml_abi::IBrush> white_text_brush;
+    xaml_abi::ComPtr<xaml_abi::IBrush> black_text_brush;
+
+    std::vector<TrackedImeTextBlock> ime_text_blocks;
+    std::vector<TrackedImeContainer> ime_containers;
 
     bool saved_fill_original = false;
     bool saved_stroke_original = false;
@@ -90,9 +112,13 @@ private:
 
     HWND FindTaskbarHwndForElement(IInspectable* element) noexcept;
     void PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept;
+    void CollectImeElementsInSubtree(TrackedTaskbar& tb, xaml_abi::IDependencyObject* subtreeRoot) noexcept;
+    void ApplyThemeToImeElements(TrackedTaskbar& tb, xaml_abi::ElementTheme theme) noexcept;
+    void RestoreImeElements(TrackedTaskbar& tb) noexcept;
     void CaptureOriginalsIfMissing(TrackedTaskbar& tb) noexcept;
     xaml_abi::ComPtr<xaml_abi::IVisualTreeHelperStatics> GetVisualTreeHelper() noexcept;
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrushFactory> GetSolidBrushFactory() noexcept;
+    xaml_abi::ComPtr<xaml_abi::IAcrylicBrushFactory> GetAcrylicBrushFactory() noexcept;
 
     static void* GetComIdentity(IUnknown* unk) noexcept;
     static bool IsTaskbarWindowClass(HWND hwnd) noexcept;
@@ -106,6 +132,7 @@ private:
     xaml_abi::ComPtr<xaml_abi::IVisualTreeService> visual_tree_service_;
     xaml_abi::ComPtr<xaml_abi::IVisualTreeHelperStatics> vth_statics_;
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrushFactory> solid_brush_factory_;
+    xaml_abi::ComPtr<xaml_abi::IAcrylicBrushFactory> acrylic_brush_factory_;
 
     std::unordered_map<void*, HWND> source_content_to_hwnd_;
     std::unordered_map<xaml_abi::InstanceHandle, void*> source_handle_to_content_id_;

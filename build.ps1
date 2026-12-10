@@ -29,10 +29,22 @@ Write-Host "[AdaptiveTaskbar] Step 2/3: Running unit tests..."
 if ($LASTEXITCODE -ne 0) { throw "Unit tests failed" }
 
 Write-Host "[AdaptiveTaskbar] Step 3/3: Publishing AdaptiveTaskbar.App to $OutDir..."
-if (Test-Path $OutDir) {
-    Remove-Item -Recurse -Force $OutDir
-}
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+
+# If an older TaskbarTap.dll is still mapped in explorer.exe, rename it out of the way so rebuilds succeed.
+$existingTap = Join-Path $OutDir 'TaskbarTap.dll'
+if (Test-Path $existingTap) {
+    try {
+        Remove-Item -Force $existingTap -ErrorAction Stop
+    } catch {
+        $staleName = "TaskbarTap.locked.$(Get-Date -Format 'yyyyMMddHHmmss').tmp"
+        Write-Host "[AdaptiveTaskbar] Existing TaskbarTap.dll is in use by explorer.exe; renaming to $staleName"
+        Move-Item -Force $existingTap (Join-Path $OutDir $staleName)
+    }
+}
+Get-ChildItem -Path $OutDir -Filter 'TaskbarTap.locked.*.tmp' -ErrorAction SilentlyContinue | ForEach-Object {
+    try { Remove-Item -Force $_.FullName -ErrorAction Stop } catch { }
+}
 
 & $dotnet publish "$PSScriptRoot\src\AdaptiveTaskbar.App\AdaptiveTaskbar.App.csproj" `
     -c $Configuration -r win-x64 --no-self-contained -o $OutDir

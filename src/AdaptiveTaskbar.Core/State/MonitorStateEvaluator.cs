@@ -42,15 +42,13 @@ public static class MonitorStateEvaluator
                 continue;
             }
 
-            if (TaskViewClasses.Contains(win.ClassName) ||
-                (string.Equals(win.ClassName, "XamlExplorerHostIslandWindow", StringComparison.OrdinalIgnoreCase) &&
-                 win.Bounds.ContainsRect(snapshot.MonitorBounds)))
+            if (IsTaskViewWindow(win, snapshot))
             {
                 return new MonitorEvaluationResult(
                     MonitorEvaluationKind.Desktop,
                     0,
                     null,
-                    FreezeSampling: false,
+                    FreezeSampling: true,
                     OccludingRects: [],
                     IsExcluded: false);
             }
@@ -112,8 +110,34 @@ public static class MonitorStateEvaluator
             MonitorEvaluationKind.Desktop,
             0,
             null,
-            FreezeSampling: false,
-            OccludingRects: [],
+            FreezeSampling: flyoutOpen,
+            OccludingRects: occlusions,
             IsExcluded: false);
+    }
+
+    private static bool IsTaskViewWindow(WindowInfo win, MonitorSnapshot snapshot)
+    {
+        if (TaskViewClasses.Contains(win.ClassName))
+        {
+            return true;
+        }
+
+        if (string.Equals(win.ClassName, "XamlExplorerHostIslandWindow", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(win.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase))
+        {
+            if (win.IsMaximized || win.Bounds.ContainsRect(snapshot.MonitorBounds))
+            {
+                return true;
+            }
+
+            int expectedWorkWidth = Math.Max(1, snapshot.MonitorBounds.Width - 40);
+            int expectedWorkHeight = Math.Max(1, snapshot.MonitorBounds.Height - snapshot.TaskbarBounds.Height - 40);
+            if (win.Bounds.Width >= expectedWorkWidth && win.Bounds.Height >= expectedWorkHeight)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

@@ -152,6 +152,30 @@ public sealed class MonitorStateEvaluatorTests
     }
 
     [Fact]
+    public void Win11TaskView_WorkAreaXamlExplorerHostIsland_ReturnsDesktop()
+    {
+        // On Win11 26H2 with top taskbar (0..48), Task View occupies work area (0, 48, 1920, 1080)
+        // and may report IsMaximized=true; it must NEVER be treated as a maximized app to sample!
+        var win11TaskView = MakeWindow((nint)86, "explorer", "XamlExplorerHostIslandWindow",
+            bounds: new IntRect(0, 48, 1920, 1080), isMaximized: true, isToolWindow: false);
+        var edge = MakeWindow((nint)1, "msedge", isMaximized: true);
+
+        var result = MonitorStateEvaluator.Evaluate(MakeSnapshot(win11TaskView, edge), EmptyExcluded);
+
+        Assert.Equal(MonitorEvaluationKind.Desktop, result.Kind);
+    }
+
+    [Fact]
+    public void DesktopWithFloatingWindows_ReportsOccludingRectsForWallpaperSampling()
+    {
+        var floating = MakeWindow((nint)12, "notepad", bounds: new IntRect(100, 50, 800, 600), isMaximized: false);
+        var result = MonitorStateEvaluator.Evaluate(MakeSnapshot(floating), EmptyExcluded);
+
+        Assert.Equal(MonitorEvaluationKind.Desktop, result.Kind);
+        Assert.Contains(floating.Bounds, result.OccludingRects);
+    }
+
+    [Fact]
     public void InvisibleMinimizedCloakedToolWindows_AreIgnored()
     {
         var hidden = MakeWindow((nint)1, "a", isMaximized: true, isVisible: false);

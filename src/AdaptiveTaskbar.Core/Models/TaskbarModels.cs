@@ -36,6 +36,14 @@ public enum TaskbarThemeMode : byte
     Dark = 2
 }
 
+public enum DesktopTextMode
+{
+    Auto,
+    White,
+    Black,
+    System
+}
+
 public enum MonitorEvaluationKind
 {
     Desktop,

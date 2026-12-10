@@ -294,6 +294,66 @@ struct ISolidColorBrushFactory : public IInspectable {
     virtual HRESULT STDMETHODCALLTYPE CreateInstanceWithColor(WinUIColor color, ISolidColorBrush** value) = 0;
 };
 
+enum class AcrylicBackgroundSource : int {
+    HostBackdrop = 0,
+    Backdrop = 1
+};
+
+// {03E432D9-B35C-4A79-811C-C5652004DA0E}
+constexpr GUID IID_IXamlCompositionBrushBase =
+    {0x03E432D9, 0xB35C, 0x4A79, {0x81, 0x1C, 0xC5, 0x65, 0x20, 0x04, 0xDA, 0x0E}};
+
+struct IXamlCompositionBrushBase : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_FallbackColor(WinUIColor* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FallbackColor(WinUIColor value) = 0;
+};
+
+// {79BBCF4E-CD66-4F1B-A8B6-CD6D2977C18D}
+constexpr GUID IID_IAcrylicBrush =
+    {0x79BBCF4E, 0xCD66, 0x4F1B, {0xA8, 0xB6, 0xCD, 0x6D, 0x29, 0x77, 0xC1, 0x8D}};
+
+struct IAcrylicBrush : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_BackgroundSource(AcrylicBackgroundSource* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_BackgroundSource(AcrylicBackgroundSource value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_TintColor(WinUIColor* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_TintColor(WinUIColor value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_TintOpacity(double* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_TintOpacity(double value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_TintTransitionDuration(int64_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_TintTransitionDuration(int64_t value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_AlwaysUseFallback(boolean* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_AlwaysUseFallback(boolean value) = 0;
+};
+
+// {81A32568-F6CC-4013-8363-928AE23B7A61}
+constexpr GUID IID_IAcrylicBrushFactory =
+    {0x81A32568, 0xF6CC, 0x4013, {0x83, 0x63, 0x92, 0x8A, 0xE2, 0x3B, 0x7A, 0x61}};
+
+struct IAcrylicBrushFactory : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE CreateInstance(IInspectable* baseInterface, IInspectable** innerInterface, IAcrylicBrush** value) = 0;
+};
+
+// {AE2D9271-3B4A-45FC-8468-F7949548F4D5}
+constexpr GUID IID_ITextBlock =
+    {0xAE2D9271, 0x3B4A, 0x45FC, {0x84, 0x68, 0xF7, 0x94, 0x95, 0x48, 0xF4, 0xD5}};
+
+struct ITextBlock : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_FontSize(double* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FontSize(double value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_FontFamily(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FontFamily(IInspectable* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_FontWeight(uint16_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FontWeight(uint16_t value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_FontStyle(int* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FontStyle(int value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_FontStretch(int* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FontStretch(int value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_CharacterSpacing(int32_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_CharacterSpacing(int32_t value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Foreground(IBrush** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Foreground(IBrush* value) = 0;
+};
+
 // {E75758C4-D25D-4B1D-971F-596F17F12BAA}
 constexpr GUID IID_IVisualTreeHelperStatics =
     {0xE75758C4, 0xD25D, 0x4B1D, {0x97, 0x1F, 0x59, 0x6F, 0x17, 0xF1, 0x2B, 0xAA}};
