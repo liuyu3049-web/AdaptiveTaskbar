@@ -1,0 +1,13 @@
+bin/
+obj/
+dist/
+.vs/
+.superpowers/
+*.user
+*.suo
+*.pdb
+*.obj
+*.lib
+*.exp
+*.ilk
+src/TaskbarTap/out/
