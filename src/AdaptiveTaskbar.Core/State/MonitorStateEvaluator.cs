@@ -37,12 +37,14 @@ public static class MonitorStateEvaluator
         {
             var win = snapshot.WindowsTopToBottom[i];
 
-            if (!win.IsVisible || win.IsMinimized || win.IsCloaked || win.IsToolWindow)
+            if (!win.IsVisible || win.IsMinimized || win.IsCloaked)
             {
                 continue;
             }
 
-            if (TaskViewClasses.Contains(win.ClassName))
+            if (TaskViewClasses.Contains(win.ClassName) ||
+                (string.Equals(win.ClassName, "XamlExplorerHostIslandWindow", StringComparison.OrdinalIgnoreCase) &&
+                 win.Bounds.ContainsRect(snapshot.MonitorBounds)))
             {
                 return new MonitorEvaluationResult(
                     MonitorEvaluationKind.Desktop,
@@ -59,7 +61,7 @@ public static class MonitorStateEvaluator
                 continue;
             }
 
-            if (IgnoredShellClasses.Contains(win.ClassName))
+            if (win.IsToolWindow || IgnoredShellClasses.Contains(win.ClassName))
             {
                 continue;
             }

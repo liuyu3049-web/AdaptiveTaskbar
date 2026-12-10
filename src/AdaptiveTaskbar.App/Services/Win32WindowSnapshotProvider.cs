@@ -85,6 +85,14 @@ internal sealed class Win32WindowSnapshotProvider
             }
 
             NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+            if (string.Equals(className, "ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
+            {
+                uint hostedPid = ResolveHostedUwpPid(hwnd, pid);
+                if (hostedPid != 0)
+                {
+                    pid = hostedPid;
+                }
+            }
             string processName = ResolveProcessName(pid);
 
             entry.Windows.Add(new WindowInfo(
@@ -141,6 +149,28 @@ internal sealed class Win32WindowSnapshotProvider
         var rect = ToIntRect(tbRect);
         TaskbarEdge edge = rect.Top <= entry.Bounds.Top + 10 ? TaskbarEdge.Top : TaskbarEdge.Bottom;
         monitors[hMon] = (entry.Bounds, taskbarHwnd, rect, edge, entry.Windows);
+    }
+
+    private static uint ResolveHostedUwpPid(nint frameHwnd, uint framePid)
+    {
+        uint foundPid = 0;
+        var childClass = new StringBuilder(128);
+        NativeMethods.EnumChildWindows(frameHwnd, (nint child, nint _) =>
+        {
+            childClass.Clear();
+            NativeMethods.GetClassName(child, childClass, childClass.Capacity);
+            if (string.Equals(childClass.ToString(), "Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase))
+            {
+                NativeMethods.GetWindowThreadProcessId(child, out uint cpid);
+                if (cpid != 0 && cpid != framePid)
+                {
+                    foundPid = cpid;
+                    return false;
+                }
+            }
+            return true;
+        }, 0);
+        return foundPid;
     }
 
     private string ResolveProcessName(uint pid)

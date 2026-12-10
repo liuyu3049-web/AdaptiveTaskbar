@@ -21,6 +21,12 @@ public sealed class ColorTransitionController
     public RgbColor TargetColor => _targetColor;
     public bool IsAnimating { get; private set; }
 
+    public void Reset()
+    {
+        _initialized = false;
+        IsAnimating = false;
+    }
+
     public bool SetTarget(RgbColor newTarget, long nowMs, bool immediate = false)
     {
         if (!_initialized || immediate || _durationMs == 0)

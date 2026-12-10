@@ -155,7 +155,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
 
     public void RestoreAll()
     {
-        _pipeServer.Send(new TapCommandFrame(
+        _pipeServer.SendAndDrainBrief(new TapCommandFrame(
             TapCommandType.RestoreAll,
             TaskbarAppearanceMode.Default,
             TaskbarThemeMode.Default,
@@ -172,6 +172,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
         AddHook(NativeMethods.EVENT_SYSTEM_MINIMIZESTART, NativeMethods.EVENT_SYSTEM_MINIMIZEEND, flags);
         AddHook(NativeMethods.EVENT_OBJECT_DESTROY, NativeMethods.EVENT_OBJECT_HIDE, flags);
         AddHook(NativeMethods.EVENT_OBJECT_LOCATIONCHANGE, NativeMethods.EVENT_OBJECT_LOCATIONCHANGE, flags);
+        AddHook(NativeMethods.EVENT_OBJECT_CLOAKED, NativeMethods.EVENT_OBJECT_UNCLOAKED, flags);
     }
 
     private void AddHook(uint minEvent, uint maxEvent, uint flags)
@@ -242,6 +243,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
             if (eval.Kind == MonitorEvaluationKind.FullscreenPaused)
             {
                 state.Kind = MonitorEvaluationKind.FullscreenPaused;
+                state.Transition.Reset();
                 continue;
             }
 
@@ -250,6 +252,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
                 state.Kind = MonitorEvaluationKind.Desktop;
                 state.CurrentTheme = TaskbarThemeMode.Default;
                 state.LastSampledColor = null;
+                state.Transition.Reset();
                 ApplyDesktopStyle(snapshot.TaskbarHwnd, state, forcePush);
                 continue;
             }
@@ -274,8 +277,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
                         _config.LuminanceLowThreshold,
                         _config.LuminanceInitialThreshold);
 
-                    bool immediate = enteringMaximized && state.LastSentFrame is null;
-                    state.Transition.SetTarget(color, nowMs, immediate);
+                    state.Transition.SetTarget(color, nowMs, immediate: enteringMaximized);
                 }
             }
 

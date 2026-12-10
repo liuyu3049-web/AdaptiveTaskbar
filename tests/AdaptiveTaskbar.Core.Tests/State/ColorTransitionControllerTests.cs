@@ -47,4 +47,16 @@ public sealed class ColorTransitionControllerTests
         Assert.False(ctrl.IsAnimating);
         Assert.Equal(new RgbColor(10, 20, 30), ctrl.CurrentColor);
     }
+
+    [Fact]
+    public void Reset_ClearsInitializedState_SoNextTargetJumpsImmediately()
+    {
+        var ctrl = new ColorTransitionController(durationMs: 160, minChangeDistance: 6.0);
+        ctrl.SetTarget(new RgbColor(230, 238, 248), nowMs: 0, immediate: true);
+        ctrl.Reset();
+
+        Assert.True(ctrl.SetTarget(new RgbColor(20, 20, 20), nowMs: 500, immediate: false));
+        Assert.False(ctrl.IsAnimating);
+        Assert.Equal(new RgbColor(20, 20, 20), ctrl.CurrentColor);
+    }
 }

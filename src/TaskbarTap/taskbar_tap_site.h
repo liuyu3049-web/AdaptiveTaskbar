@@ -20,6 +20,10 @@ extern std::atomic<long> g_dllRefCount;
 struct TrackedTaskbar {
     HWND taskbar_hwnd = nullptr;
     xaml_abi::InstanceHandle frame_handle = 0;
+    xaml_abi::InstanceHandle bg_fill_handle = 0;
+    xaml_abi::InstanceHandle bg_stroke_handle = 0;
+    xaml_abi::InstanceHandle system_tray_handle = 0;
+
     xaml_abi::ComPtr<IInspectable> taskbar_frame;
     xaml_abi::ComPtr<xaml_abi::ICoreDispatcher> dispatcher;
     xaml_abi::ComPtr<xaml_abi::IFrameworkElement2> frame_fe2;
@@ -30,7 +34,11 @@ struct TrackedTaskbar {
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrush> reusable_solid_brush;
     xaml_abi::ComPtr<xaml_abi::IBrush> reusable_solid_brush_iface;
 
-    bool originals_saved = false;
+    bool saved_fill_original = false;
+    bool saved_stroke_original = false;
+    bool saved_frame_theme_original = false;
+    bool saved_tray_theme_original = false;
+
     xaml_abi::ComPtr<xaml_abi::IBrush> original_fill_brush;
     double original_fill_opacity = 1.0;
     double original_stroke_opacity = 1.0;
@@ -69,20 +77,22 @@ private:
     void PipeClientLoop() noexcept;
 
     void DispatchCommand(const TapCommandFrame& frame) noexcept;
-    void ApplyCommandOnUiThread(const TapCommandFrame& frame) noexcept;
-    void RestoreAllOnUiThread() noexcept;
+    void ApplyCommandToHwndOnUiThread(HWND hwnd, const TapCommandFrame& frame) noexcept;
+    void RestoreHwndOnUiThread(HWND hwnd) noexcept;
     void RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept;
     void ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFrame& frame) noexcept;
 
     void HandleDesktopWindowXamlSourceAdded(xaml_abi::InstanceHandle handle) noexcept;
     void HandleTaskbarFrameAdded(xaml_abi::InstanceHandle handle) noexcept;
-    void HandleLazyChildAdded(xaml_abi::InstanceHandle handle, bool isSystemTray) noexcept;
+    void HandleLazyChildAdded(xaml_abi::InstanceHandle handle, const wchar_t* elemName, bool isSystemTray) noexcept;
+    void HandleElementRemoved(xaml_abi::InstanceHandle handle) noexcept;
     void TryResolvePendingFrames() noexcept;
 
     HWND FindTaskbarHwndForElement(IInspectable* element) noexcept;
     void PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept;
-    bool EnsureVisualTreeHelper() noexcept;
-    bool EnsureSolidBrushFactory() noexcept;
+    void CaptureOriginalsIfMissing(TrackedTaskbar& tb) noexcept;
+    xaml_abi::ComPtr<xaml_abi::IVisualTreeHelperStatics> GetVisualTreeHelper() noexcept;
+    xaml_abi::ComPtr<xaml_abi::ISolidColorBrushFactory> GetSolidBrushFactory() noexcept;
 
     static void* GetComIdentity(IUnknown* unk) noexcept;
     static bool IsTaskbarWindowClass(HWND hwnd) noexcept;
@@ -98,6 +108,7 @@ private:
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrushFactory> solid_brush_factory_;
 
     std::unordered_map<void*, HWND> source_content_to_hwnd_;
+    std::unordered_map<xaml_abi::InstanceHandle, void*> source_handle_to_content_id_;
     std::unordered_map<HWND, TrackedTaskbar> taskbars_;
     std::unordered_map<HWND, TapCommandFrame> last_commands_;
     std::vector<xaml_abi::InstanceHandle> pending_frame_handles_;

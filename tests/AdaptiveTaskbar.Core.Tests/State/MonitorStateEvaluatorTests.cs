@@ -126,6 +126,32 @@ public sealed class MonitorStateEvaluatorTests
     }
 
     [Fact]
+    public void ToolWindowShellFlyoutOverMaximized_StillFreezesSampling()
+    {
+        var quickSettings = MakeWindow((nint)97, "ShellExperienceHost", "Windows.UI.Core.CoreWindow",
+            bounds: new IntRect(1500, 48, 1920, 600), isMaximized: false, isToolWindow: true);
+        var edge = MakeWindow((nint)1, "msedge", isMaximized: true);
+
+        var result = MonitorStateEvaluator.Evaluate(MakeSnapshot(quickSettings, edge), EmptyExcluded);
+
+        Assert.Equal(MonitorEvaluationKind.MaximizedAdaptive, result.Kind);
+        Assert.Equal((nint)1, result.TargetWindowHwnd);
+        Assert.True(result.FreezeSampling);
+    }
+
+    [Fact]
+    public void FullscreenXamlExplorerHostIsland_ReturnsDesktop()
+    {
+        var win11TaskView = MakeWindow((nint)87, "explorer", "XamlExplorerHostIslandWindow",
+            bounds: Monitor, isMaximized: false, isToolWindow: true);
+        var edge = MakeWindow((nint)1, "msedge", isMaximized: true);
+
+        var result = MonitorStateEvaluator.Evaluate(MakeSnapshot(win11TaskView, edge), EmptyExcluded);
+
+        Assert.Equal(MonitorEvaluationKind.Desktop, result.Kind);
+    }
+
+    [Fact]
     public void InvisibleMinimizedCloakedToolWindows_AreIgnored()
     {
         var hidden = MakeWindow((nint)1, "a", isMaximized: true, isVisible: false);

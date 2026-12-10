@@ -2,6 +2,7 @@
 
 #include <cwchar>
 #include <functional>
+#include <new>
 #include <string>
 
 namespace adaptive_taskbar {
@@ -33,6 +34,19 @@ struct WindowCompositionAttribData {
 
 using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAttribData*);
 
+struct RoInitGuard {
+    bool initialized = false;
+    RoInitGuard() noexcept {
+        HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
+        initialized = SUCCEEDED(hr);
+    }
+    ~RoInitGuard() noexcept {
+        if (initialized) {
+            RoUninitialize();
+        }
+    }
+};
+
 uint32_t ArgbToAbgr(uint32_t argb) noexcept {
     uint32_t a = (argb >> 24) & 0xFFu;
     uint32_t r = (argb >> 16) & 0xFFu;
@@ -54,13 +68,27 @@ bool Contains(const wchar_t* str, const wchar_t* needle) noexcept {
     return std::wcsstr(str, needle) != nullptr;
 }
 
+// Agile WinRT callback that owns a reference to TaskbarTapSite via RAII so refcounts
+// can never leak even if CoreDispatcher drops queued callbacks during teardown.
 class LambdaDispatchedHandler final : public IDispatchedHandler {
 public:
-    explicit LambdaDispatchedHandler(std::function<void()> fn) : fn_(std::move(fn)) {}
+    LambdaDispatchedHandler(TaskbarTapSite* owner, std::function<void()> fn) noexcept
+        : owner_(owner), fn_(std::move(fn)) {
+        if (owner_) {
+            owner_->AddRef();
+        }
+    }
+
+    ~LambdaDispatchedHandler() noexcept {
+        if (owner_) {
+            owner_->Release();
+            owner_ = nullptr;
+        }
+    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
         if (!ppvObject) return E_POINTER;
-        if (riid == IID_IUnknown || riid == IID_IDispatchedHandler) {
+        if (riid == IID_IUnknown || riid == IID_IDispatchedHandler || riid == IID_IAgileObject) {
             *ppvObject = static_cast<IDispatchedHandler*>(this);
             AddRef();
             return S_OK;
@@ -89,6 +117,7 @@ public:
 
 private:
     std::atomic<long> ref_count_{1};
+    TaskbarTapSite* owner_ = nullptr;
     std::function<void()> fn_;
 };
 
@@ -165,18 +194,52 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::SetSite(IUnknown* pUnkSite) {
     try {
         if (!pUnkSite) {
             StopPipeClient();
+
+            // Extract COM references under lock, then call Unadvise outside lock to avoid deadlock
+            ComPtr<IVisualTreeService> vts;
+            std::vector<std::pair<HWND, ComPtr<ICoreDispatcher>>> toRestore;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (visual_tree_service_) {
-                    visual_tree_service_->UnadviseVisualTreeChange(this);
+                vts = std::move(visual_tree_service_);
+                for (auto& [hwnd, tb] : taskbars_) {
+                    toRestore.emplace_back(hwnd, tb.dispatcher);
                 }
             }
-            RestoreAllOnUiThread();
+
+            if (vts) {
+                vts->UnadviseVisualTreeChange(this);
+            }
+
+            // Dispatch restore onto each taskbar's owning UI thread (never off-thread)
+            for (auto& [hwnd, dispatcher] : toRestore) {
+                if (!dispatcher) continue;
+                boolean hasAccess = FALSE;
+                if (SUCCEEDED(dispatcher->get_HasThreadAccess(&hasAccess)) && hasAccess) {
+                    RestoreHwndOnUiThread(hwnd);
+                } else {
+                    HANDLE doneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                    ComPtr<IDispatchedHandler> handler;
+                    handler.Attach(new (std::nothrow) LambdaDispatchedHandler(this, [this, hwnd, doneEvent]() {
+                        RestoreHwndOnUiThread(hwnd);
+                        if (doneEvent) SetEvent(doneEvent);
+                    }));
+                    if (handler) {
+                        ComPtr<IInspectable> asyncAction;
+                        if (SUCCEEDED(dispatcher->RunAsync(CoreDispatcherPriority::High, handler.Get(), asyncAction.Put()))) {
+                            if (doneEvent) WaitForSingleObject(doneEvent, 500);
+                        }
+                    }
+                    if (doneEvent) CloseHandle(doneEvent);
+                }
+            }
+
             std::lock_guard<std::mutex> lock(mutex_);
             taskbars_.clear();
             source_content_to_hwnd_.clear();
+            source_handle_to_content_id_.clear();
             pending_frame_handles_.clear();
-            visual_tree_service_.Reset();
+            last_commands_.clear();
+            has_broadcast_command_ = false;
             diagnostics_.Reset();
             site_.Reset();
             return S_OK;
@@ -209,12 +272,16 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::SetSite(IUnknown* pUnkSite) {
 
 HRESULT STDMETHODCALLTYPE TaskbarTapSite::GetSite(REFIID riid, void** ppvSite) {
     if (!ppvSite) return E_POINTER;
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!site_) {
+    ComPtr<IUnknown> site;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        site = site_;
+    }
+    if (!site) {
         *ppvSite = nullptr;
         return E_FAIL;
     }
-    return site_->QueryInterface(riid, ppvSite);
+    return site->QueryInterface(riid, ppvSite);
 }
 
 HRESULT STDMETHODCALLTYPE TaskbarTapSite::OnVisualTreeChange(
@@ -229,22 +296,15 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::OnVisualTreeChange(
                 } else if (EndsWith(element.Type, L"TaskbarFrame")) {
                     HandleTaskbarFrameAdded(element.Handle);
                 } else if (Contains(element.Type, L"SystemTrayFrame")) {
-                    HandleLazyChildAdded(element.Handle, true);
+                    HandleLazyChildAdded(element.Handle, element.Name, true);
                 }
             }
             if (element.Name && (std::wcscmp(element.Name, L"BackgroundFill") == 0 ||
                                  std::wcscmp(element.Name, L"BackgroundStroke") == 0)) {
-                HandleLazyChildAdded(element.Handle, false);
+                HandleLazyChildAdded(element.Handle, element.Name, false);
             }
         } else if (mutationType == VisualMutationType::Remove) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            for (auto it = taskbars_.begin(); it != taskbars_.end();) {
-                if (it->second.frame_handle == element.Handle) {
-                    it = taskbars_.erase(it);
-                } else {
-                    ++it;
-                }
-            }
+            HandleElementRemoved(element.Handle);
         }
     } catch (...) {
     }
@@ -260,8 +320,9 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::OnElementStateChanged(
 
 void TaskbarTapSite::StartPipeClient() noexcept {
     try {
+        StopPipeClient();
         stop_pipe_.store(false);
-        AddRef(); // Keep TaskbarTapSite alive while pipe thread runs
+        AddRef();
         pipe_thread_ = std::thread([this]() {
             PipeClientLoop();
             Release();
@@ -290,6 +351,8 @@ void TaskbarTapSite::StopPipeClient() noexcept {
 }
 
 void TaskbarTapSite::PipeClientLoop() noexcept {
+    RoInitGuard roInit;
+
     DWORD sessionId = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
     std::wstring pipeName = L"\\\\.\\pipe\\AdaptiveTaskbar_" + std::to_wstring(sessionId);
@@ -360,7 +423,7 @@ void TaskbarTapSite::PipeClientLoop() noexcept {
 
 void TaskbarTapSite::DispatchCommand(const TapCommandFrame& frame) noexcept {
     try {
-        std::vector<ComPtr<ICoreDispatcher>> dispatchers;
+        std::vector<std::pair<HWND, ComPtr<ICoreDispatcher>>> targets;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (frame.command_type == static_cast<uint8_t>(TapCommandType::SetTaskbarStyle)) {
@@ -375,88 +438,87 @@ void TaskbarTapSite::DispatchCommand(const TapCommandFrame& frame) noexcept {
                 last_commands_.clear();
             }
 
+            HWND filterHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(frame.target_hwnd));
             for (auto& [hwnd, tb] : taskbars_) {
-                if (tb.dispatcher) {
-                    bool dup = false;
-                    void* id = GetComIdentity(tb.dispatcher.Get());
-                    for (auto& existing : dispatchers) {
-                        if (GetComIdentity(existing.Get()) == id) {
-                            dup = true;
-                            break;
-                        }
-                    }
-                    if (!dup) {
-                        dispatchers.push_back(tb.dispatcher);
-                    }
+                if (tb.dispatcher && (filterHwnd == nullptr || hwnd == filterHwnd)) {
+                    targets.emplace_back(hwnd, tb.dispatcher);
                 }
             }
         }
 
-        if (dispatchers.empty()) {
-            return;
-        }
-
-        for (auto& dispatcher : dispatchers) {
-            AddRef();
+        for (auto& [hwnd, dispatcher] : targets) {
             ComPtr<IDispatchedHandler> handler;
-            handler.Attach(new LambdaDispatchedHandler([this, frame]() {
+            handler.Attach(new (std::nothrow) LambdaDispatchedHandler(this, [this, hwnd, frame]() {
                 if (frame.command_type == static_cast<uint8_t>(TapCommandType::RestoreAll)) {
-                    RestoreAllOnUiThread();
+                    RestoreHwndOnUiThread(hwnd);
                 } else if (frame.command_type == static_cast<uint8_t>(TapCommandType::SetTaskbarStyle)) {
-                    ApplyCommandOnUiThread(frame);
+                    ApplyCommandToHwndOnUiThread(hwnd, frame);
                 }
-                Release();
             }));
+            if (!handler) continue;
 
             ComPtr<IInspectable> asyncAction;
-            HRESULT hr = dispatcher->RunAsync(CoreDispatcherPriority::Normal, handler.Get(), asyncAction.Put());
-            if (FAILED(hr)) {
-                Release();
+            dispatcher->RunAsync(CoreDispatcherPriority::Normal, handler.Get(), asyncAction.Put());
+        }
+    } catch (...) {
+    }
+}
+
+void TaskbarTapSite::ApplyCommandToHwndOnUiThread(HWND hwnd, const TapCommandFrame& frame) noexcept {
+    try {
+        TrackedTaskbar snapshot;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = taskbars_.find(hwnd);
+            if (it == taskbars_.end()) return;
+            snapshot = it->second;
+        }
+
+        // Execute all XAML COM operations outside mutex_ to prevent reentrant deadlock
+        ApplyStyleToTaskbar(snapshot, frame);
+
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = taskbars_.find(hwnd);
+            if (it != taskbars_.end() && it->second.frame_handle == snapshot.frame_handle) {
+                it->second = std::move(snapshot);
             }
         }
     } catch (...) {
     }
 }
 
-void TaskbarTapSite::ApplyCommandOnUiThread(const TapCommandFrame& frame) noexcept {
+void TaskbarTapSite::RestoreHwndOnUiThread(HWND hwnd) noexcept {
     try {
-        std::lock_guard<std::mutex> lock(mutex_);
-        HWND target = reinterpret_cast<HWND>(static_cast<uintptr_t>(frame.target_hwnd));
-        for (auto& [hwnd, tb] : taskbars_) {
-            if (target == nullptr || hwnd == target) {
-                ApplyStyleToTaskbar(tb, frame);
-            }
+        TrackedTaskbar snapshot;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = taskbars_.find(hwnd);
+            if (it == taskbars_.end()) return;
+            snapshot = it->second;
         }
-    } catch (...) {
-    }
-}
 
-void TaskbarTapSite::RestoreAllOnUiThread() noexcept {
-    try {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& [hwnd, tb] : taskbars_) {
-            RestoreSingleTaskbar(tb);
-        }
+        RestoreSingleTaskbar(snapshot);
     } catch (...) {
     }
 }
 
 void TaskbarTapSite::RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept {
     try {
-        if (tb.bg_fill_shape && tb.originals_saved && tb.original_fill_brush) {
+        if (tb.bg_fill_shape && tb.saved_fill_original && tb.original_fill_brush) {
             tb.bg_fill_shape->put_Fill(tb.original_fill_brush.Get());
         }
-        if (tb.bg_fill_ui && tb.originals_saved) {
+        if (tb.bg_fill_ui && tb.saved_fill_original) {
             tb.bg_fill_ui->put_Opacity(tb.original_fill_opacity);
         }
-        if (tb.bg_stroke_ui && tb.originals_saved) {
+        if (tb.bg_stroke_ui && tb.saved_stroke_original) {
             tb.bg_stroke_ui->put_Opacity(tb.original_stroke_opacity);
         }
         if (tb.frame_fe2) {
-            tb.frame_fe2->put_RequestedTheme(tb.originals_saved ? tb.original_frame_theme : ElementTheme::Default);
+            tb.frame_fe2->put_RequestedTheme(tb.saved_frame_theme_original ? tb.original_frame_theme : ElementTheme::Default);
         }
         if (tb.system_tray_fe2) {
-            tb.system_tray_fe2->put_RequestedTheme(tb.originals_saved ? tb.original_tray_theme : ElementTheme::Default);
+            tb.system_tray_fe2->put_RequestedTheme(tb.saved_tray_theme_original ? tb.original_tray_theme : ElementTheme::Default);
         }
         if (tb.taskbar_hwnd) {
             ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Default, 0);
@@ -467,9 +529,10 @@ void TaskbarTapSite::RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept {
 
 void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFrame& frame) noexcept {
     try {
-        if (!tb.bg_fill_ui || !tb.system_tray_fe2) {
+        if (!tb.bg_fill_ui || !tb.bg_stroke_ui || !tb.system_tray_fe2) {
             PopulateTaskbarChildren(tb);
         }
+        CaptureOriginalsIfMissing(tb);
 
         auto mode = static_cast<TaskbarAppearanceMode>(frame.appearance);
         if (mode == TaskbarAppearanceMode::Default) {
@@ -499,16 +562,19 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
                 static_cast<uint8_t>(frame.color_argb & 0xFFu)
             };
 
-            if (!tb.reusable_solid_brush && EnsureSolidBrushFactory()) {
-                ComPtr<ISolidColorBrush> brush;
-                if (SUCCEEDED(solid_brush_factory_->CreateInstanceWithColor(c, brush.Put())) && brush) {
-                    ComPtr<IBrush> brushIface;
-                    if (SUCCEEDED(brush->QueryInterface(IID_IBrush, brushIface.PutVoid())) && brushIface) {
-                        tb.reusable_solid_brush = std::move(brush);
-                        tb.reusable_solid_brush_iface = std::move(brushIface);
+            if (!tb.reusable_solid_brush) {
+                auto factory = GetSolidBrushFactory();
+                if (factory) {
+                    ComPtr<ISolidColorBrush> brush;
+                    if (SUCCEEDED(factory->CreateInstanceWithColor(c, brush.Put())) && brush) {
+                        ComPtr<IBrush> brushIface;
+                        if (SUCCEEDED(brush->QueryInterface(IID_IBrush, brushIface.PutVoid())) && brushIface) {
+                            tb.reusable_solid_brush = std::move(brush);
+                            tb.reusable_solid_brush_iface = std::move(brushIface);
+                        }
                     }
                 }
-            } else if (tb.reusable_solid_brush) {
+            } else {
                 tb.reusable_solid_brush->put_Color(c);
             }
 
@@ -522,7 +588,6 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
                 ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Solid, frame.color_argb);
             }
         } else {
-            // Clear, Acrylic, or Blur: hide XAML BackgroundFill and let DWM AccentPolicy render
             if (tb.bg_fill_ui) {
                 tb.bg_fill_ui->put_Opacity(0.0);
             }
@@ -566,6 +631,7 @@ void TaskbarTapSite::HandleDesktopWindowXamlSourceAdded(InstanceHandle handle) n
     {
         std::lock_guard<std::mutex> lock(mutex_);
         source_content_to_hwnd_[contentId] = rootHwnd;
+        source_handle_to_content_id_[handle] = contentId;
     }
 
     TryResolvePendingFrames();
@@ -601,19 +667,29 @@ void TaskbarTapSite::HandleTaskbarFrameAdded(InstanceHandle handle) noexcept {
     }
 
     PopulateTaskbarChildren(tb);
+    CaptureOriginalsIfMissing(tb);
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto [it, _] = taskbars_.insert_or_assign(taskbarHwnd, std::move(tb));
+    bool hasCmd = false;
+    TapCommandFrame pendingCmd{};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        taskbars_.insert_or_assign(taskbarHwnd, tb);
+        auto cmdIt = last_commands_.find(taskbarHwnd);
+        if (cmdIt != last_commands_.end()) {
+            hasCmd = true;
+            pendingCmd = cmdIt->second;
+        } else if (has_broadcast_command_) {
+            hasCmd = true;
+            pendingCmd = last_broadcast_command_;
+        }
+    }
 
-    auto cmdIt = last_commands_.find(taskbarHwnd);
-    if (cmdIt != last_commands_.end()) {
-        ApplyStyleToTaskbar(it->second, cmdIt->second);
-    } else if (has_broadcast_command_) {
-        ApplyStyleToTaskbar(it->second, last_broadcast_command_);
+    if (hasCmd) {
+        ApplyCommandToHwndOnUiThread(taskbarHwnd, pendingCmd);
     }
 }
 
-void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, bool /*isSystemTray*/) noexcept {
+void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* elemName, bool isSystemTray) noexcept {
     ComPtr<IXamlDiagnostics> diag;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -627,16 +703,89 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, bool /*isSystem
     HWND taskbarHwnd = FindTaskbarHwndForElement(insp.Get());
     if (!taskbarHwnd) return;
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = taskbars_.find(taskbarHwnd);
-    if (it == taskbars_.end()) return;
+    TrackedTaskbar snapshot;
+    bool found = false;
+    bool hasCmd = false;
+    TapCommandFrame pendingCmd{};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = taskbars_.find(taskbarHwnd);
+        if (it != taskbars_.end()) {
+            snapshot = it->second;
+            found = true;
+            auto cmdIt = last_commands_.find(taskbarHwnd);
+            if (cmdIt != last_commands_.end()) {
+                hasCmd = true;
+                pendingCmd = cmdIt->second;
+            } else if (has_broadcast_command_) {
+                hasCmd = true;
+                pendingCmd = last_broadcast_command_;
+            }
+        }
+    }
+    if (!found) return;
 
-    PopulateTaskbarChildren(it->second);
-    auto cmdIt = last_commands_.find(taskbarHwnd);
-    if (cmdIt != last_commands_.end()) {
-        ApplyStyleToTaskbar(it->second, cmdIt->second);
-    } else if (has_broadcast_command_) {
-        ApplyStyleToTaskbar(it->second, last_broadcast_command_);
+    // Directly attach the newly added element instead of depending solely on DFS
+    if (isSystemTray) {
+        snapshot.system_tray_handle = handle;
+        insp->QueryInterface(IID_IFrameworkElement2, snapshot.system_tray_fe2.PutVoid());
+    } else if (elemName && std::wcscmp(elemName, L"BackgroundFill") == 0) {
+        snapshot.bg_fill_handle = handle;
+        insp->QueryInterface(IID_IUIElement, snapshot.bg_fill_ui.PutVoid());
+        insp->QueryInterface(IID_IShape, snapshot.bg_fill_shape.PutVoid());
+    } else if (elemName && std::wcscmp(elemName, L"BackgroundStroke") == 0) {
+        snapshot.bg_stroke_handle = handle;
+        insp->QueryInterface(IID_IUIElement, snapshot.bg_stroke_ui.PutVoid());
+    }
+
+    CaptureOriginalsIfMissing(snapshot);
+
+    if (hasCmd) {
+        ApplyStyleToTaskbar(snapshot, pendingCmd);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = taskbars_.find(taskbarHwnd);
+        if (it != taskbars_.end() && it->second.frame_handle == snapshot.frame_handle) {
+            it->second = std::move(snapshot);
+        }
+    }
+}
+
+void TaskbarTapSite::HandleElementRemoved(InstanceHandle handle) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    auto srcIt = source_handle_to_content_id_.find(handle);
+    if (srcIt != source_handle_to_content_id_.end()) {
+        source_content_to_hwnd_.erase(srcIt->second);
+        source_handle_to_content_id_.erase(srcIt);
+    }
+
+    for (auto it = taskbars_.begin(); it != taskbars_.end();) {
+        auto& tb = it->second;
+        if (tb.frame_handle == handle) {
+            it = taskbars_.erase(it);
+            continue;
+        }
+        if (tb.bg_fill_handle == handle) {
+            tb.bg_fill_handle = 0;
+            tb.bg_fill_ui.Reset();
+            tb.bg_fill_shape.Reset();
+            tb.saved_fill_original = false;
+            tb.original_fill_brush.Reset();
+        }
+        if (tb.bg_stroke_handle == handle) {
+            tb.bg_stroke_handle = 0;
+            tb.bg_stroke_ui.Reset();
+            tb.saved_stroke_original = false;
+        }
+        if (tb.system_tray_handle == handle) {
+            tb.system_tray_handle = 0;
+            tb.system_tray_fe2.Reset();
+            tb.saved_tray_theme_original = false;
+        }
+        ++it;
     }
 }
 
@@ -652,7 +801,8 @@ void TaskbarTapSite::TryResolvePendingFrames() noexcept {
 }
 
 HWND TaskbarTapSite::FindTaskbarHwndForElement(IInspectable* element) noexcept {
-    if (!element || !EnsureVisualTreeHelper()) return nullptr;
+    auto vth = GetVisualTreeHelper();
+    if (!element || !vth) return nullptr;
 
     ComPtr<IDependencyObject> cur;
     if (FAILED(element->QueryInterface(IID_IDependencyObject, cur.PutVoid())) || !cur) {
@@ -671,7 +821,7 @@ HWND TaskbarTapSite::FindTaskbarHwndForElement(IInspectable* element) noexcept {
         }
 
         ComPtr<IDependencyObject> parent;
-        if (FAILED(vth_statics_->GetParent(cur.Get(), parent.Put())) || !parent) {
+        if (FAILED(vth->GetParent(cur.Get(), parent.Put())) || !parent) {
             break;
         }
         cur = std::move(parent);
@@ -681,7 +831,8 @@ HWND TaskbarTapSite::FindTaskbarHwndForElement(IInspectable* element) noexcept {
 }
 
 void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
-    if (!tb.taskbar_frame || !EnsureVisualTreeHelper()) return;
+    auto vth = GetVisualTreeHelper();
+    if (!tb.taskbar_frame || !vth) return;
 
     ComPtr<IDependencyObject> root;
     if (FAILED(tb.taskbar_frame->QueryInterface(IID_IDependencyObject, root.PutVoid())) || !root) return;
@@ -690,16 +841,16 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
     stack.push_back(root);
 
     int visited = 0;
-    while (!stack.empty() && visited < 512) {
+    while (!stack.empty() && visited < 2048) {
         ComPtr<IDependencyObject> node = std::move(stack.back());
         stack.pop_back();
         ++visited;
 
         std::wstring name = GetElementName(node.Get());
-        if (name == L"BackgroundFill") {
+        if (!tb.bg_fill_ui && name == L"BackgroundFill") {
             node->QueryInterface(IID_IUIElement, tb.bg_fill_ui.PutVoid());
             node->QueryInterface(IID_IShape, tb.bg_fill_shape.PutVoid());
-        } else if (name == L"BackgroundStroke") {
+        } else if (!tb.bg_stroke_ui && name == L"BackgroundStroke") {
             node->QueryInterface(IID_IUIElement, tb.bg_stroke_ui.PutVoid());
         } else if (!tb.system_tray_fe2) {
             std::wstring cls = GetRuntimeClassNameStr(node.Get());
@@ -708,59 +859,90 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
             }
         }
 
+        if (tb.bg_fill_ui && tb.bg_stroke_ui && tb.system_tray_fe2) {
+            break;
+        }
+
         int32_t count = 0;
-        if (SUCCEEDED(vth_statics_->GetChildrenCount(node.Get(), &count)) && count > 0) {
+        if (SUCCEEDED(vth->GetChildrenCount(node.Get(), &count)) && count > 0) {
             for (int32_t i = 0; i < count; ++i) {
                 ComPtr<IDependencyObject> child;
-                if (SUCCEEDED(vth_statics_->GetChild(node.Get(), i, child.Put())) && child) {
+                if (SUCCEEDED(vth->GetChild(node.Get(), i, child.Put())) && child) {
                     stack.push_back(std::move(child));
                 }
             }
         }
     }
+}
 
-    if (!tb.originals_saved && (tb.bg_fill_ui || tb.bg_stroke_ui || tb.frame_fe2)) {
+void TaskbarTapSite::CaptureOriginalsIfMissing(TrackedTaskbar& tb) noexcept {
+    if (!tb.saved_fill_original && (tb.bg_fill_ui || tb.bg_fill_shape)) {
         if (tb.bg_fill_shape) {
             tb.bg_fill_shape->get_Fill(tb.original_fill_brush.Put());
         }
         if (tb.bg_fill_ui) {
             tb.bg_fill_ui->get_Opacity(&tb.original_fill_opacity);
         }
-        if (tb.bg_stroke_ui) {
-            tb.bg_stroke_ui->get_Opacity(&tb.original_stroke_opacity);
-        }
-        if (tb.frame_fe2) {
-            tb.frame_fe2->get_RequestedTheme(&tb.original_frame_theme);
-        }
-        if (tb.system_tray_fe2) {
-            tb.system_tray_fe2->get_RequestedTheme(&tb.original_tray_theme);
-        }
-        tb.originals_saved = true;
+        tb.saved_fill_original = true;
+    }
+    if (!tb.saved_stroke_original && tb.bg_stroke_ui) {
+        tb.bg_stroke_ui->get_Opacity(&tb.original_stroke_opacity);
+        tb.saved_stroke_original = true;
+    }
+    if (!tb.saved_frame_theme_original && tb.frame_fe2) {
+        tb.frame_fe2->get_RequestedTheme(&tb.original_frame_theme);
+        tb.saved_frame_theme_original = true;
+    }
+    if (!tb.saved_tray_theme_original && tb.system_tray_fe2) {
+        tb.system_tray_fe2->get_RequestedTheme(&tb.original_tray_theme);
+        tb.saved_tray_theme_original = true;
     }
 }
 
-bool TaskbarTapSite::EnsureVisualTreeHelper() noexcept {
-    if (vth_statics_) return true;
+ComPtr<IVisualTreeHelperStatics> TaskbarTapSite::GetVisualTreeHelper() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (vth_statics_) return vth_statics_;
+    }
+
     static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Media.VisualTreeHelper";
     HSTRING hstr = nullptr;
     if (FAILED(WindowsCreateString(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hstr))) {
-        return false;
+        return {};
     }
-    HRESULT hr = RoGetActivationFactory(hstr, IID_IVisualTreeHelperStatics, vth_statics_.PutVoid());
+    ComPtr<IVisualTreeHelperStatics> created;
+    HRESULT hr = RoGetActivationFactory(hstr, IID_IVisualTreeHelperStatics, created.PutVoid());
     WindowsDeleteString(hstr);
-    return SUCCEEDED(hr) && vth_statics_;
+    if (FAILED(hr) || !created) return {};
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!vth_statics_) {
+        vth_statics_ = created;
+    }
+    return vth_statics_;
 }
 
-bool TaskbarTapSite::EnsureSolidBrushFactory() noexcept {
-    if (solid_brush_factory_) return true;
+ComPtr<ISolidColorBrushFactory> TaskbarTapSite::GetSolidBrushFactory() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (solid_brush_factory_) return solid_brush_factory_;
+    }
+
     static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Media.SolidColorBrush";
     HSTRING hstr = nullptr;
     if (FAILED(WindowsCreateString(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hstr))) {
-        return false;
+        return {};
     }
-    HRESULT hr = RoGetActivationFactory(hstr, IID_ISolidColorBrushFactory, solid_brush_factory_.PutVoid());
+    ComPtr<ISolidColorBrushFactory> created;
+    HRESULT hr = RoGetActivationFactory(hstr, IID_ISolidColorBrushFactory, created.PutVoid());
     WindowsDeleteString(hstr);
-    return SUCCEEDED(hr) && solid_brush_factory_;
+    if (FAILED(hr) || !created) return {};
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!solid_brush_factory_) {
+        solid_brush_factory_ = created;
+    }
+    return solid_brush_factory_;
 }
 
 void* TaskbarTapSite::GetComIdentity(IUnknown* unk) noexcept {
