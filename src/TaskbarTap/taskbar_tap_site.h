@@ -1,0 +1,112 @@
+#pragma once
+
+#include "protocol.h"
+#include "xaml_abi.h"
+
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace adaptive_taskbar {
+
+// {A8D4F192-7C3E-4B85-9E12-6F0B4C8D2A11}
+constexpr GUID CLSID_TaskbarTapSite =
+    {0xA8D4F192, 0x7C3E, 0x4B85, {0x9E, 0x12, 0x6F, 0x0B, 0x4C, 0x8D, 0x2A, 0x11}};
+
+extern std::atomic<long> g_dllRefCount;
+
+struct TrackedTaskbar {
+    HWND taskbar_hwnd = nullptr;
+    xaml_abi::InstanceHandle frame_handle = 0;
+    xaml_abi::ComPtr<IInspectable> taskbar_frame;
+    xaml_abi::ComPtr<xaml_abi::ICoreDispatcher> dispatcher;
+    xaml_abi::ComPtr<xaml_abi::IFrameworkElement2> frame_fe2;
+    xaml_abi::ComPtr<xaml_abi::IFrameworkElement2> system_tray_fe2;
+    xaml_abi::ComPtr<xaml_abi::IUIElement> bg_fill_ui;
+    xaml_abi::ComPtr<xaml_abi::IShape> bg_fill_shape;
+    xaml_abi::ComPtr<xaml_abi::IUIElement> bg_stroke_ui;
+    xaml_abi::ComPtr<xaml_abi::ISolidColorBrush> reusable_solid_brush;
+    xaml_abi::ComPtr<xaml_abi::IBrush> reusable_solid_brush_iface;
+
+    bool originals_saved = false;
+    xaml_abi::ComPtr<xaml_abi::IBrush> original_fill_brush;
+    double original_fill_opacity = 1.0;
+    double original_stroke_opacity = 1.0;
+    xaml_abi::ElementTheme original_frame_theme = xaml_abi::ElementTheme::Default;
+    xaml_abi::ElementTheme original_tray_theme = xaml_abi::ElementTheme::Default;
+};
+
+class TaskbarTapSite final : public IObjectWithSite, public xaml_abi::IVisualTreeServiceCallback2 {
+public:
+    TaskbarTapSite() noexcept;
+    ~TaskbarTapSite() noexcept;
+
+    // IUnknown
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override;
+    ULONG STDMETHODCALLTYPE AddRef() override;
+    ULONG STDMETHODCALLTYPE Release() override;
+
+    // IObjectWithSite
+    HRESULT STDMETHODCALLTYPE SetSite(IUnknown* pUnkSite) override;
+    HRESULT STDMETHODCALLTYPE GetSite(REFIID riid, void** ppvSite) override;
+
+    // IVisualTreeServiceCallback2
+    HRESULT STDMETHODCALLTYPE OnVisualTreeChange(
+        xaml_abi::ParentChildRelation relation,
+        xaml_abi::VisualElement element,
+        xaml_abi::VisualMutationType mutationType) override;
+
+    HRESULT STDMETHODCALLTYPE OnElementStateChanged(
+        xaml_abi::InstanceHandle element,
+        xaml_abi::VisualElementState elementState,
+        LPCWSTR context) override;
+
+private:
+    void StartPipeClient() noexcept;
+    void StopPipeClient() noexcept;
+    void PipeClientLoop() noexcept;
+
+    void DispatchCommand(const TapCommandFrame& frame) noexcept;
+    void ApplyCommandOnUiThread(const TapCommandFrame& frame) noexcept;
+    void RestoreAllOnUiThread() noexcept;
+    void RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept;
+    void ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFrame& frame) noexcept;
+
+    void HandleDesktopWindowXamlSourceAdded(xaml_abi::InstanceHandle handle) noexcept;
+    void HandleTaskbarFrameAdded(xaml_abi::InstanceHandle handle) noexcept;
+    void HandleLazyChildAdded(xaml_abi::InstanceHandle handle, bool isSystemTray) noexcept;
+    void TryResolvePendingFrames() noexcept;
+
+    HWND FindTaskbarHwndForElement(IInspectable* element) noexcept;
+    void PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept;
+    bool EnsureVisualTreeHelper() noexcept;
+    bool EnsureSolidBrushFactory() noexcept;
+
+    static void* GetComIdentity(IUnknown* unk) noexcept;
+    static bool IsTaskbarWindowClass(HWND hwnd) noexcept;
+    static void ApplyWindowAccent(HWND hwnd, TaskbarAppearanceMode mode, uint32_t colorArgb) noexcept;
+
+    std::atomic<long> ref_count_{1};
+    std::mutex mutex_;
+
+    xaml_abi::ComPtr<IUnknown> site_;
+    xaml_abi::ComPtr<xaml_abi::IXamlDiagnostics> diagnostics_;
+    xaml_abi::ComPtr<xaml_abi::IVisualTreeService> visual_tree_service_;
+    xaml_abi::ComPtr<xaml_abi::IVisualTreeHelperStatics> vth_statics_;
+    xaml_abi::ComPtr<xaml_abi::ISolidColorBrushFactory> solid_brush_factory_;
+
+    std::unordered_map<void*, HWND> source_content_to_hwnd_;
+    std::unordered_map<HWND, TrackedTaskbar> taskbars_;
+    std::unordered_map<HWND, TapCommandFrame> last_commands_;
+    std::vector<xaml_abi::InstanceHandle> pending_frame_handles_;
+    bool has_broadcast_command_ = false;
+    TapCommandFrame last_broadcast_command_{};
+
+    std::atomic<bool> stop_pipe_{false};
+    HANDLE pipe_handle_ = INVALID_HANDLE_VALUE;
+    std::thread pipe_thread_;
+};
+
+} // namespace adaptive_taskbar
