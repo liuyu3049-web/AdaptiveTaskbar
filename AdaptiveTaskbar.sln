@@ -6,6 +6,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AdaptiveTaskbar.Core", "src
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AdaptiveTaskbar.Core.Tests", "tests\AdaptiveTaskbar.Core.Tests\AdaptiveTaskbar.Core.Tests.csproj", "{B4C2C79A-2C51-4A1E-8E8B-112233445502}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AdaptiveTaskbar.App", "src\AdaptiveTaskbar.App\AdaptiveTaskbar.App.csproj", "{B4C2C79A-2C51-4A1E-8E8B-112233445503}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -20,5 +22,9 @@ Global
 		{B4C2C79A-2C51-4A1E-8E8B-112233445502}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{B4C2C79A-2C51-4A1E-8E8B-112233445502}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{B4C2C79A-2C51-4A1E-8E8B-112233445502}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445503}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445503}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445503}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445503}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

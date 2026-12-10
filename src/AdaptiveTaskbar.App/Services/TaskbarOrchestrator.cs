@@ -1,0 +1,399 @@
+using AdaptiveTaskbar.App.Native;
+using AdaptiveTaskbar.Core.Ipc;
+using AdaptiveTaskbar.Core.Models;
+using AdaptiveTaskbar.Core.Sampling;
+using AdaptiveTaskbar.Core.State;
+
+namespace AdaptiveTaskbar.App.Services;
+
+internal sealed class TaskbarOrchestrator : IDisposable
+{
+    private sealed class MonitorRuntimeState
+    {
+        public MonitorEvaluationKind Kind { get; set; } = MonitorEvaluationKind.Desktop;
+        public TaskbarThemeMode CurrentTheme { get; set; } = TaskbarThemeMode.Default;
+        public RgbColor? LastSampledColor { get; set; }
+        public ColorTransitionController Transition { get; set; }
+        public TapCommandFrame? LastSentFrame { get; set; }
+
+        public MonitorRuntimeState(int transitionMs, double minChangeDistance)
+        {
+            Transition = new ColorTransitionController(transitionMs, minChangeDistance);
+        }
+    }
+
+    private sealed class TaskbarCreatedMessageWindow : NativeWindow
+    {
+        private readonly uint _taskbarCreatedMsg;
+        private readonly Action _onTaskbarCreated;
+
+        public TaskbarCreatedMessageWindow(Action onTaskbarCreated)
+        {
+            _onTaskbarCreated = onTaskbarCreated;
+            _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
+            CreateHandle(new CreateParams { Caption = "AdaptiveTaskbar_MsgHost" });
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (_taskbarCreatedMsg != 0 && (uint)m.Msg == _taskbarCreatedMsg)
+            {
+                _onTaskbarCreated();
+            }
+            base.WndProc(ref m);
+        }
+    }
+
+    private readonly Win32WindowSnapshotProvider _snapshotProvider;
+    private readonly GdiStripColorSampler _sampler;
+    private readonly TapInjector _injector;
+    private readonly TapPipeServer _pipeServer;
+    private readonly string _tapDllPath;
+    private readonly SynchronizationContext _uiContext;
+    private readonly Dictionary<nint, MonitorRuntimeState> _monitorStates = new();
+
+    private readonly List<nint> _winEventHooks = [];
+    private readonly NativeMethods.WinEventDelegate _winEventCallback;
+    private readonly TaskbarCreatedMessageWindow _messageWindow;
+
+    private readonly System.Windows.Forms.Timer _coalesceTimer;
+    private readonly System.Windows.Forms.Timer _pollTimer;
+    private readonly System.Windows.Forms.Timer _animationTimer;
+    private readonly System.Windows.Forms.Timer _recoveryTimer;
+
+    private AppConfig _config;
+    private HashSet<string> _excludedSet;
+    private bool _disposed;
+
+    public string? LastMaximizedProcessName { get; private set; }
+    public event Action<string>? StatusMessage;
+
+    public TaskbarOrchestrator(
+        AppConfig config,
+        string tapDllPath,
+        Win32WindowSnapshotProvider snapshotProvider,
+        GdiStripColorSampler sampler,
+        TapInjector injector,
+        TapPipeServer pipeServer)
+    {
+        _config = config;
+        _excludedSet = new HashSet<string>(config.ExcludedProcesses, StringComparer.OrdinalIgnoreCase);
+        _tapDllPath = tapDllPath;
+        _snapshotProvider = snapshotProvider;
+        _sampler = sampler;
+        _injector = injector;
+        _pipeServer = pipeServer;
+        _uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+
+        _winEventCallback = OnWinEvent;
+        _messageWindow = new TaskbarCreatedMessageWindow(ScheduleExplorerRecovery);
+
+        _coalesceTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        _coalesceTimer.Tick += (_, _) =>
+        {
+            _coalesceTimer.Stop();
+            EvaluateAndApply(forcePush: false);
+        };
+
+        _pollTimer = new System.Windows.Forms.Timer { Interval = Math.Max(100, config.PollIntervalMs) };
+        _pollTimer.Tick += (_, _) => EvaluateAndApply(forcePush: false);
+
+        _animationTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        _animationTimer.Tick += (_, _) => OnAnimationTick();
+
+        _recoveryTimer = new System.Windows.Forms.Timer { Interval = 800 };
+        _recoveryTimer.Tick += (_, _) =>
+        {
+            _recoveryTimer.Stop();
+            ReattachAndRefresh();
+        };
+
+        _pipeServer.ClientConnected += () =>
+        {
+            _uiContext.Post(_ =>
+            {
+                if (!_disposed)
+                {
+                    EvaluateAndApply(forcePush: true);
+                }
+            }, null);
+        };
+    }
+
+    public TapInjectionResult Start()
+    {
+        _pipeServer.Start();
+        InstallHooks();
+        var result = _injector.InjectIntoExplorer(_tapDllPath);
+        EvaluateAndApply(forcePush: true);
+        return result;
+    }
+
+    public TapInjectionResult ReattachAndRefresh()
+    {
+        _monitorStates.Clear();
+        var result = _injector.InjectIntoExplorer(_tapDllPath);
+        StatusMessage?.Invoke(result.Message);
+        EvaluateAndApply(forcePush: true);
+        return result;
+    }
+
+    public void UpdateConfig(AppConfig config)
+    {
+        _config = config;
+        _excludedSet = new HashSet<string>(config.ExcludedProcesses, StringComparer.OrdinalIgnoreCase);
+        _pollTimer.Interval = Math.Max(100, config.PollIntervalMs);
+
+        foreach (var state in _monitorStates.Values)
+        {
+            state.Transition = new ColorTransitionController(config.TransitionDurationMs, config.ColorChangeMinDistance);
+            state.LastSentFrame = null;
+        }
+
+        EvaluateAndApply(forcePush: true);
+    }
+
+    public void RestoreAll()
+    {
+        _pipeServer.Send(new TapCommandFrame(
+            TapCommandType.RestoreAll,
+            TaskbarAppearanceMode.Default,
+            TaskbarThemeMode.Default,
+            HideBorder: false,
+            ColorArgb: 0,
+            TargetHwnd: 0));
+    }
+
+    private void InstallHooks()
+    {
+        uint flags = NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS;
+        AddHook(NativeMethods.EVENT_SYSTEM_FOREGROUND, NativeMethods.EVENT_SYSTEM_FOREGROUND, flags);
+        AddHook(NativeMethods.EVENT_SYSTEM_MOVESIZEEND, NativeMethods.EVENT_SYSTEM_MOVESIZEEND, flags);
+        AddHook(NativeMethods.EVENT_SYSTEM_MINIMIZESTART, NativeMethods.EVENT_SYSTEM_MINIMIZEEND, flags);
+        AddHook(NativeMethods.EVENT_OBJECT_DESTROY, NativeMethods.EVENT_OBJECT_HIDE, flags);
+        AddHook(NativeMethods.EVENT_OBJECT_LOCATIONCHANGE, NativeMethods.EVENT_OBJECT_LOCATIONCHANGE, flags);
+    }
+
+    private void AddHook(uint minEvent, uint maxEvent, uint flags)
+    {
+        nint hook = NativeMethods.SetWinEventHook(minEvent, maxEvent, 0, _winEventCallback, 0, 0, flags);
+        if (hook != 0)
+        {
+            _winEventHooks.Add(hook);
+        }
+    }
+
+    private void OnWinEvent(nint hWinEventHook, uint eventType, nint hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+    {
+        if (_disposed || hwnd == 0 || idObject != NativeMethods.OBJID_WINDOW)
+        {
+            return;
+        }
+
+        if (!_coalesceTimer.Enabled)
+        {
+            _coalesceTimer.Start();
+        }
+    }
+
+    private void ScheduleExplorerRecovery()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _recoveryTimer.Stop();
+        _recoveryTimer.Start();
+    }
+
+    private void EvaluateAndApply(bool forcePush)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var snapshots = _snapshotProvider.CaptureAllMonitors();
+        long nowMs = Environment.TickCount64;
+        bool anyActiveAdaptive = false;
+        bool anyAnimating = false;
+
+        foreach (var snapshot in snapshots)
+        {
+            if (!_monitorStates.TryGetValue(snapshot.TaskbarHwnd, out var state))
+            {
+                state = new MonitorRuntimeState(_config.TransitionDurationMs, _config.ColorChangeMinDistance);
+                _monitorStates[snapshot.TaskbarHwnd] = state;
+            }
+
+            if (!_config.Enabled)
+            {
+                ApplyDesktopStyle(snapshot.TaskbarHwnd, state, forcePush);
+                continue;
+            }
+
+            var eval = MonitorStateEvaluator.Evaluate(snapshot, _excludedSet);
+            if (!string.IsNullOrEmpty(eval.TargetProcessName) &&
+                (eval.Kind == MonitorEvaluationKind.MaximizedAdaptive || eval.IsExcluded))
+            {
+                LastMaximizedProcessName = eval.TargetProcessName;
+            }
+
+            if (eval.Kind == MonitorEvaluationKind.FullscreenPaused)
+            {
+                state.Kind = MonitorEvaluationKind.FullscreenPaused;
+                continue;
+            }
+
+            if (eval.Kind == MonitorEvaluationKind.Desktop)
+            {
+                state.Kind = MonitorEvaluationKind.Desktop;
+                state.CurrentTheme = TaskbarThemeMode.Default;
+                state.LastSampledColor = null;
+                ApplyDesktopStyle(snapshot.TaskbarHwnd, state, forcePush);
+                continue;
+            }
+
+            // MaximizedAdaptive
+            bool enteringMaximized = state.Kind != MonitorEvaluationKind.MaximizedAdaptive;
+            state.Kind = MonitorEvaluationKind.MaximizedAdaptive;
+
+            if (!eval.FreezeSampling)
+            {
+                anyActiveAdaptive = true;
+                var strip = DominantColorExtractor.ComputeSamplingStrip(snapshot.MonitorBounds, snapshot.TaskbarBounds, snapshot.Edge);
+                var sampled = _sampler.SampleStrip(strip, eval.OccludingRects);
+                if (sampled.HasValue)
+                {
+                    var color = sampled.Value;
+                    state.LastSampledColor = color;
+                    state.CurrentTheme = LuminanceThemeDecider.DecideTheme(
+                        color,
+                        enteringMaximized ? TaskbarThemeMode.Default : state.CurrentTheme,
+                        _config.LuminanceHighThreshold,
+                        _config.LuminanceLowThreshold,
+                        _config.LuminanceInitialThreshold);
+
+                    bool immediate = enteringMaximized && state.LastSentFrame is null;
+                    state.Transition.SetTarget(color, nowMs, immediate);
+                }
+            }
+
+            if (state.LastSampledColor.HasValue)
+            {
+                var currentColor = state.Transition.Tick(nowMs);
+                if (state.Transition.IsAnimating)
+                {
+                    anyAnimating = true;
+                }
+
+                var frame = new TapCommandFrame(
+                    TapCommandType.SetTaskbarStyle,
+                    TaskbarAppearanceMode.Solid,
+                    state.CurrentTheme,
+                    HideBorder: true,
+                    ColorArgb: currentColor.ToArgb(0xFF),
+                    TargetHwnd: unchecked((ulong)snapshot.TaskbarHwnd));
+
+                SendIfChanged(state, frame, forcePush);
+            }
+        }
+
+        _pollTimer.Enabled = anyActiveAdaptive;
+        _animationTimer.Enabled = anyAnimating;
+    }
+
+    private void ApplyDesktopStyle(nint taskbarHwnd, MonitorRuntimeState state, bool forcePush)
+    {
+        uint colorArgb = _config.DesktopStyle switch
+        {
+            TaskbarAppearanceMode.Acrylic => 0x66000000u,
+            TaskbarAppearanceMode.Blur => 0x33000000u,
+            _ => 0x00000000u
+        };
+
+        var frame = new TapCommandFrame(
+            TapCommandType.SetTaskbarStyle,
+            _config.DesktopStyle,
+            TaskbarThemeMode.Default,
+            HideBorder: _config.DesktopStyle != TaskbarAppearanceMode.Default,
+            ColorArgb: colorArgb,
+            TargetHwnd: unchecked((ulong)taskbarHwnd));
+
+        SendIfChanged(state, frame, forcePush);
+    }
+
+    private void OnAnimationTick()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        long nowMs = Environment.TickCount64;
+        bool stillAnimating = false;
+
+        foreach (var (hwnd, state) in _monitorStates)
+        {
+            if (state.Kind != MonitorEvaluationKind.MaximizedAdaptive || !state.Transition.IsAnimating)
+            {
+                continue;
+            }
+
+            var color = state.Transition.Tick(nowMs);
+            if (state.Transition.IsAnimating)
+            {
+                stillAnimating = true;
+            }
+
+            var frame = new TapCommandFrame(
+                TapCommandType.SetTaskbarStyle,
+                TaskbarAppearanceMode.Solid,
+                state.CurrentTheme,
+                HideBorder: true,
+                ColorArgb: color.ToArgb(0xFF),
+                TargetHwnd: unchecked((ulong)hwnd));
+
+            SendIfChanged(state, frame, forcePush: false);
+        }
+
+        if (!stillAnimating)
+        {
+            _animationTimer.Stop();
+        }
+    }
+
+    private void SendIfChanged(MonitorRuntimeState state, TapCommandFrame frame, bool forcePush)
+    {
+        if (!forcePush && state.LastSentFrame.HasValue && state.LastSentFrame.Value == frame)
+        {
+            return;
+        }
+
+        state.LastSentFrame = frame;
+        _pipeServer.Send(frame);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+
+        _coalesceTimer.Dispose();
+        _pollTimer.Dispose();
+        _animationTimer.Dispose();
+        _recoveryTimer.Dispose();
+
+        foreach (nint hook in _winEventHooks)
+        {
+            NativeMethods.UnhookWinEvent(hook);
+        }
+        _winEventHooks.Clear();
+
+        _messageWindow.DestroyHandle();
+        RestoreAll();
+    }
+}
