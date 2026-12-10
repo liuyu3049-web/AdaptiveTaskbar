@@ -1,0 +1,24 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AdaptiveTaskbar.Core", "src\AdaptiveTaskbar.Core\AdaptiveTaskbar.Core.csproj", "{B4C2C79A-2C51-4A1E-8E8B-112233445501}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AdaptiveTaskbar.Core.Tests", "tests\AdaptiveTaskbar.Core.Tests\AdaptiveTaskbar.Core.Tests.csproj", "{B4C2C79A-2C51-4A1E-8E8B-112233445502}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B4C2C79A-2C51-4A1E-8E8B-112233445501}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445501}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445501}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445501}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445502}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445502}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445502}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C2C79A-2C51-4A1E-8E8B-112233445502}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal
