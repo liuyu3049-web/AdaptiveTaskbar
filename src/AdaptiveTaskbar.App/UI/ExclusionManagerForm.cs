@@ -17,6 +17,164 @@ internal sealed class ExclusionManagerForm : Form
         public Bitmap? IconBitmap { get; set; }
     }
 
+    private sealed class FluentRoundedButton : Control
+    {
+        private readonly Color _normalBg;
+        private readonly Color _hoverBg;
+        private readonly Color _pressBg;
+        private readonly Color _borderColor;
+        private readonly Color _foreColor;
+        private readonly bool _drawBorder;
+        private bool _hovered;
+        private bool _pressed;
+
+        public FluentRoundedButton(
+            string text,
+            Color normalBg,
+            Color hoverBg,
+            Color pressBg,
+            Color foreColor,
+            Color borderColor,
+            bool drawBorder)
+        {
+            Text = text;
+            _normalBg = normalBg;
+            _hoverBg = hoverBg;
+            _pressBg = pressBg;
+            _foreColor = foreColor;
+            _borderColor = borderColor;
+            _drawBorder = drawBorder;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        private int ScalePx(int px) => (int)Math.Round(px * (DeviceDpi / 96f));
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hovered = false; _pressed = false; Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _pressed = false; Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            int radius = ScalePx(6);
+            Color bg = _pressed ? _pressBg : (_hovered ? _hoverBg : _normalBg);
+
+            using var path = FluentThemeHelper.CreateRoundedRectPath(rect, radius);
+            using var brush = new SolidBrush(bg);
+            g.FillPath(brush, path);
+
+            if (_drawBorder)
+            {
+                using var pen = new Pen(_borderColor, 1f);
+                g.DrawPath(pen, path);
+            }
+
+            TextRenderer.DrawText(
+                g,
+                Text,
+                Font,
+                rect,
+                _foreColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+    }
+
+    private sealed class FluentRoundedTextBox : Control
+    {
+        private readonly TextBox _inner;
+        private readonly Color _surfaceBg;
+        private readonly Color _borderColor;
+        private readonly Color _focusBorderColor;
+        private bool _focused;
+
+        public event EventHandler? InputTextChanged;
+        public event EventHandler? EnterPressed;
+
+        public string InputText
+        {
+            get => _inner.Text;
+            set => _inner.Text = value;
+        }
+
+        public FluentRoundedTextBox(string placeholder, Color surfaceBg, Color foreColor, Color borderColor, Color focusBorderColor)
+        {
+            _surfaceBg = surfaceBg;
+            _borderColor = borderColor;
+            _focusBorderColor = focusBorderColor;
+            Cursor = Cursors.IBeam;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+
+            _inner = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                BackColor = surfaceBg,
+                ForeColor = foreColor,
+                PlaceholderText = placeholder
+            };
+            _inner.TextChanged += (s, e) => InputTextChanged?.Invoke(this, e);
+            _inner.GotFocus += (_, _) => { _focused = true; Invalidate(); };
+            _inner.LostFocus += (_, _) => { _focused = false; Invalidate(); };
+            _inner.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    EnterPressed?.Invoke(this, EventArgs.Empty);
+                }
+            };
+
+            Controls.Add(_inner);
+            Click += (_, _) => _inner.Focus();
+        }
+
+        private int ScalePx(int px) => (int)Math.Round(px * (DeviceDpi / 96f));
+
+        protected override void OnFontChanged(EventArgs e)
+        {
+            base.OnFontChanged(e);
+            _inner.Font = Font;
+            LayoutInner();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutInner();
+        }
+
+        private void LayoutInner()
+        {
+            int padX = ScalePx(10);
+            int textH = _inner.PreferredHeight;
+            int y = Math.Max(ScalePx(3), (Height - textH) / 2);
+            _inner.SetBounds(padX, y, Math.Max(20, Width - padX * 2), textH);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            int radius = ScalePx(6);
+
+            using var path = FluentThemeHelper.CreateRoundedRectPath(rect, radius);
+            using var brush = new SolidBrush(_surfaceBg);
+            g.FillPath(brush, path);
+
+            using var pen = new Pen(_focused ? _focusBorderColor : _borderColor, _focused ? 1.5f : 1f);
+            g.DrawPath(pen, path);
+        }
+    }
+
     private sealed class FluentAppCardList : Control
     {
         private readonly VScrollBar _scrollBar;
@@ -199,7 +357,6 @@ internal sealed class ExclusionManagerForm : Form
                     g.DrawPath(pen, cardPath);
                 }
 
-                // Left icon (24x24) or clean letter badge
                 int iconSize = ScalePx(26);
                 var iconRect = new Rectangle(cardRect.Left + ScalePx(14), cardRect.Top + (cardH - iconSize) / 2, iconSize, iconSize);
                 if (item.IconBitmap is not null)
@@ -216,7 +373,6 @@ internal sealed class ExclusionManagerForm : Form
                     TextRenderer.DrawText(g, letter, titleFont, iconRect, accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
 
-                // Right Fluent pill toggle switch
                 int toggleW = ScalePx(40);
                 int toggleH = ScalePx(20);
                 var toggleRect = new Rectangle(cardRect.Right - ScalePx(16) - toggleW, cardRect.Top + (cardH - toggleH) / 2, toggleW, toggleH);
@@ -255,7 +411,6 @@ internal sealed class ExclusionManagerForm : Form
                     g.FillEllipse(knobBrush, knobRect);
                 }
 
-                // Middle clean short title + process subtitle
                 int textLeft = iconRect.Right + ScalePx(12);
                 int textWidth = Math.Max(ScalePx(60), statusRect.Left - textLeft - ScalePx(8));
                 var nameRect = new Rectangle(textLeft, cardRect.Top + ScalePx(9), textWidth, ScalePx(20));
@@ -284,7 +439,7 @@ internal sealed class ExclusionManagerForm : Form
     private readonly AppConfig _config;
     private readonly Action _onChanged;
     private readonly bool _dark;
-    private readonly TextBox _searchInput;
+    private readonly FluentRoundedTextBox _searchInput;
     private readonly FluentAppCardList _cardList;
     private readonly Label _footerLabel;
     private readonly List<AppRowItem> _allItems = [];
@@ -309,18 +464,25 @@ internal sealed class ExclusionManagerForm : Form
 
         Color bg = _dark ? Color.FromArgb(32, 32, 36) : Color.FromArgb(243, 244, 248);
         Color inputBg = _dark ? Color.FromArgb(44, 44, 50) : Color.White;
+        Color border = _dark ? Color.FromArgb(68, 68, 76) : Color.FromArgb(218, 222, 232);
         Color fg = _dark ? Color.FromArgb(244, 244, 248) : Color.FromArgb(24, 27, 34);
         Color mutedFg = _dark ? Color.FromArgb(158, 162, 174) : Color.FromArgb(100, 108, 120);
+
         Color accent = _dark ? Color.FromArgb(0, 120, 212) : Color.FromArgb(0, 103, 192);
-        Color subtleBtn = _dark ? Color.FromArgb(54, 54, 62) : Color.FromArgb(228, 232, 240);
+        Color accentHover = _dark ? Color.FromArgb(20, 136, 224) : Color.FromArgb(16, 114, 204);
+        Color accentPress = _dark ? Color.FromArgb(0, 98, 178) : Color.FromArgb(0, 88, 166);
+
+        Color subtleBg = _dark ? Color.FromArgb(52, 52, 60) : Color.White;
+        Color subtleHover = _dark ? Color.FromArgb(64, 64, 72) : Color.FromArgb(236, 239, 246);
+        Color subtlePress = _dark ? Color.FromArgb(46, 46, 54) : Color.FromArgb(224, 228, 238);
 
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
         Text = "应用排除管理";
         Icon = appIcon;
         FormBorderStyle = FormBorderStyle.Sizable;
-        MinimumSize = new Size(460, 440);
-        ClientSize = new Size(520, 560);
+        MinimumSize = new Size(480, 440);
+        ClientSize = new Size(540, 560);
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = bg;
@@ -336,9 +498,9 @@ internal sealed class ExclusionManagerForm : Form
             BackColor = bg
         };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
 
         // 1. Header
         var headerPanel = new TableLayoutPanel
@@ -359,53 +521,57 @@ internal sealed class ExclusionManagerForm : Form
         };
         var subLbl = new Label
         {
-            Text = "开启开关后，该应用最大化时任务栏保持桌面样式，不进行自适应变色。",
+            Text = "开启开关后，该应用最大化时任务栏保持桌面样式，不参与自适应变色。",
             ForeColor = mutedFg,
             AutoSize = true,
-            MaximumSize = new Size(470, 0),
+            MaximumSize = new Size(500, 0),
             Margin = new Padding(0)
         };
         headerPanel.Controls.Add(titleLbl, 0, 0);
         headerPanel.Controls.Add(subLbl, 0, 1);
 
-        // 2. Search / manual add bar
+        // 2. Uniform-height rounded search/add/refresh bar (all 34px tall, 6px corner radius)
+        const int ControlHeight = 34;
         var bar = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            AutoSize = true,
             ColumnCount = 3,
             RowCount = 1,
             Margin = new Padding(0, 0, 0, 12)
         };
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74));
+        bar.RowStyles.Add(new RowStyle(SizeType.Absolute, ControlHeight));
 
-        _searchInput = new TextBox
+        _searchInput = new FluentRoundedTextBox(
+            "搜索应用，或输入进程名（如 vlc）添加…",
+            inputBg,
+            fg,
+            border,
+            accent)
         {
             Dock = DockStyle.Fill,
-            BackColor = inputBg,
-            ForeColor = fg,
-            BorderStyle = BorderStyle.FixedSingle,
-            PlaceholderText = "搜索应用，或输入进程名（如 vlc）添加…",
-            Margin = new Padding(0, 2, 8, 2)
+            Height = ControlHeight,
+            Margin = new Padding(0, 0, 8, 0)
         };
-        _searchInput.TextChanged += (_, _) => ApplyFilter();
-        _searchInput.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode == Keys.Enter)
-            {
-                e.SuppressKeyPress = true;
-                AddManualFromSearchBox();
-            }
-        };
+        _searchInput.InputTextChanged += (_, _) => ApplyFilter();
+        _searchInput.EnterPressed += (_, _) => AddManualFromSearchBox();
 
-        var addBtn = CreatePillButton("添加", accent, Color.White);
-        addBtn.Margin = new Padding(0, 0, 6, 0);
+        var addBtn = new FluentRoundedButton("添加", accent, accentHover, accentPress, Color.White, accent, drawBorder: false)
+        {
+            Dock = DockStyle.Fill,
+            Height = ControlHeight,
+            Margin = new Padding(0, 0, 8, 0)
+        };
         addBtn.Click += (_, _) => AddManualFromSearchBox();
 
-        var refreshBtn = CreatePillButton("刷新", subtleBtn, fg);
-        refreshBtn.Margin = new Padding(0);
+        var refreshBtn = new FluentRoundedButton("刷新", subtleBg, subtleHover, subtlePress, fg, border, drawBorder: true)
+        {
+            Dock = DockStyle.Fill,
+            Height = ControlHeight,
+            Margin = new Padding(0)
+        };
         refreshBtn.Click += (_, _) => LoadApps();
 
         bar.Controls.Add(_searchInput, 0, 0);
@@ -416,33 +582,37 @@ internal sealed class ExclusionManagerForm : Form
         _cardList = new FluentAppCardList(_dark)
         {
             Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 12)
+            Margin = new Padding(0, 0, 0, 10)
         };
         _cardList.ItemToggled += OnItemToggled;
 
-        // 4. Footer
+        // 4. Footer with matching rounded button
         var footer = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            AutoSize = true,
             ColumnCount = 2,
             RowCount = 1,
-            Margin = new Padding(0)
+            Margin = new Padding(0, 4, 0, 0)
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84));
+        footer.RowStyles.Add(new RowStyle(SizeType.Absolute, ControlHeight));
 
         _footerLabel = new Label
         {
             Text = "点击任意开关立即保存并生效",
             ForeColor = mutedFg,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 6, 8, 0)
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(0, 0, 8, 0)
         };
 
-        var closeBtn = CreatePillButton("完成", subtleBtn, fg);
-        closeBtn.Margin = new Padding(0);
+        var closeBtn = new FluentRoundedButton("完成", subtleBg, subtleHover, subtlePress, fg, border, drawBorder: true)
+        {
+            Dock = DockStyle.Fill,
+            Height = ControlHeight,
+            Margin = new Padding(0)
+        };
         closeBtn.Click += (_, _) => Close();
 
         footer.Controls.Add(_footerLabel, 0, 0);
@@ -456,23 +626,6 @@ internal sealed class ExclusionManagerForm : Form
 
         HandleCreated += (_, _) => FluentThemeHelper.ApplyRoundedCornersAndTheme(Handle, _dark);
         LoadApps();
-    }
-
-    private static Button CreatePillButton(string text, Color backColor, Color foreColor)
-    {
-        var btn = new Button
-        {
-            Text = text,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(12, 4, 12, 4),
-            FlatStyle = FlatStyle.Flat,
-            BackColor = backColor,
-            ForeColor = foreColor,
-            Cursor = Cursors.Hand
-        };
-        btn.FlatAppearance.BorderSize = 0;
-        return btn;
     }
 
     private void LoadApps()
@@ -548,7 +701,7 @@ internal sealed class ExclusionManagerForm : Form
 
     private void ApplyFilter()
     {
-        string query = _searchInput.Text.Trim();
+        string query = _searchInput.InputText.Trim();
         var filtered = string.IsNullOrEmpty(query)
             ? _allItems.ToList()
             : _allItems.Where(i =>
@@ -579,7 +732,7 @@ internal sealed class ExclusionManagerForm : Form
 
     private void AddManualFromSearchBox()
     {
-        string raw = _searchInput.Text.Trim();
+        string raw = _searchInput.InputText.Trim();
         if (raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
             raw = raw[..^4].Trim();
@@ -590,13 +743,13 @@ internal sealed class ExclusionManagerForm : Form
         if (existing is not null)
         {
             if (!existing.IsExcluded) OnItemToggled(existing);
-            _searchInput.Clear();
+            _searchInput.InputText = string.Empty;
             return;
         }
 
         _config.ExcludedProcesses.Add(raw);
         _onChanged();
-        _searchInput.Clear();
+        _searchInput.InputText = string.Empty;
         LoadApps();
         _footerLabel.Text = $"已添加排除 {raw}";
     }

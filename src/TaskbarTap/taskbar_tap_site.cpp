@@ -603,58 +603,19 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
                 ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Solid, frame.color_argb);
             }
         } else if (mode == TaskbarAppearanceMode::Acrylic || mode == TaskbarAppearanceMode::Blur) {
-            // Use native WinUI HostBackdrop AcrylicBrush instead of legacy Win32 AccentPolicy
-            // which renders pitch-black on Windows 11 24H2/26H2 XAML islands.
-            uint8_t a = static_cast<uint8_t>((frame.color_argb >> 24) & 0xFFu);
-            uint8_t r = static_cast<uint8_t>((frame.color_argb >> 16) & 0xFFu);
-            uint8_t g = static_cast<uint8_t>((frame.color_argb >> 8) & 0xFFu);
-            uint8_t b = static_cast<uint8_t>(frame.color_argb & 0xFFu);
-            WinUIColor tint{255, r, g, b};
-            double tintOpacity = static_cast<double>(a) / 255.0;
-
-            if (!tb.reusable_acrylic_brush) {
-                auto factory = GetAcrylicBrushFactory();
-                if (factory) {
-                    ComPtr<IInspectable> inner;
-                    ComPtr<IAcrylicBrush> ab;
-                    if (SUCCEEDED(factory->CreateInstance(nullptr, inner.Put(), ab.Put())) && ab) {
-                        ComPtr<IBrush> brushIface;
-                        ComPtr<IXamlCompositionBrushBase> comp;
-                        if (SUCCEEDED(ab->QueryInterface(IID_IBrush, brushIface.PutVoid())) && brushIface) {
-                            ab->QueryInterface(IID_IXamlCompositionBrushBase, comp.PutVoid());
-                            tb.reusable_acrylic_brush = std::move(ab);
-                            tb.reusable_acrylic_brush_iface = std::move(brushIface);
-                            tb.reusable_acrylic_comp = std::move(comp);
-                        }
-                    }
-                }
+            // Use Windows 11's own always-active composition acrylic brush (original_fill_brush)
+            // at translucent opacity. Windows.UI.Xaml.Media.AcrylicBrush collapses to opaque
+            // FallbackColor whenever Shell_TrayWnd is unfocused, whereas original_fill_brush
+            // uses an unfocused-safe HostBackdrop CompositionBrush that blurs live wallpaper.
+            if (tb.taskbar_hwnd) {
+                ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Default, 0);
             }
-
-            if (tb.reusable_acrylic_brush && tb.bg_fill_shape && tb.reusable_acrylic_brush_iface) {
-                tb.reusable_acrylic_brush->put_BackgroundSource(AcrylicBackgroundSource::HostBackdrop);
-                tb.reusable_acrylic_brush->put_AlwaysUseFallback(FALSE);
-                tb.reusable_acrylic_brush->put_TintColor(tint);
-                tb.reusable_acrylic_brush->put_TintOpacity(tintOpacity);
-                if (tb.reusable_acrylic_comp) {
-                    tb.reusable_acrylic_comp->put_FallbackColor(tint);
-                }
-                tb.bg_fill_shape->put_Fill(tb.reusable_acrylic_brush_iface.Get());
-                if (tb.bg_fill_ui) {
-                    tb.bg_fill_ui->put_Opacity(1.0);
-                }
-                if (tb.taskbar_hwnd) {
-                    // Use ACCENT_DISABLED so WinUI HostBackdrop AcrylicBrush composites real wallpaper blur
-                    ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Default, 0);
-                }
-            } else {
-                // Fallback if AcrylicBrush activation fails
-                if (tb.bg_fill_ui) {
-                    tb.bg_fill_ui->put_Opacity(0.0);
-                }
-                if (tb.taskbar_hwnd) {
-                    // Use ACCENT_DISABLED so WinUI HostBackdrop AcrylicBrush composites real wallpaper blur
-                    ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Default, 0);
-                }
+            if (tb.bg_fill_shape && tb.saved_fill_original && tb.original_fill_brush) {
+                tb.bg_fill_shape->put_Fill(tb.original_fill_brush.Get());
+            }
+            if (tb.bg_fill_ui) {
+                double targetOpacity = (mode == TaskbarAppearanceMode::Acrylic) ? 0.68 : 0.42;
+                tb.bg_fill_ui->put_Opacity(targetOpacity);
             }
         } else {
             // Clear mode: hide XAML BackgroundFill and set transparent Win32 host layer
