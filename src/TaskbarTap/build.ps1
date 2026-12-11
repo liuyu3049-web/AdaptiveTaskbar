@@ -36,7 +36,8 @@ Write-Host "[TaskbarTap] Running protocol_check.exe..."
 if ($LASTEXITCODE -ne 0) { throw "protocol_check failed with exit code $LASTEXITCODE" }
 
 Write-Host "[TaskbarTap] Building TaskbarTap.dll (x64)..."
-& $clang -std=c++20 -O2 -Wall -Wextra -shared `
+& $clang -std=c++20 -O2 -s -Wall -Wextra -shared `
+    "-ffile-prefix-map=$PSScriptRoot=." `
     "$PSScriptRoot\dllmain.cpp" `
     "$PSScriptRoot\taskbar_tap_site.cpp" `
     "$PSScriptRoot\TaskbarTap.def" `

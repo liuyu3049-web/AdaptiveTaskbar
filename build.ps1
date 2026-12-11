@@ -46,8 +46,20 @@ Get-ChildItem -Path $OutDir -Filter 'TaskbarTap.locked.*.tmp' -ErrorAction Silen
     try { Remove-Item -Force $_.FullName -ErrorAction Stop } catch { }
 }
 
+# Clean stale build artifacts so dist\ stays clean with only the release binaries.
+Get-ChildItem -Path $OutDir -File -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -notlike 'TaskbarTap.locked.*.tmp' -and $_.Name -ne 'config.json'
+} | ForEach-Object {
+    try { Remove-Item -Force $_.FullName -ErrorAction Stop } catch { }
+}
+
 & $dotnet publish "$PSScriptRoot\src\AdaptiveTaskbar.App\AdaptiveTaskbar.App.csproj" `
-    -c $Configuration -r win-x64 --no-self-contained -o $OutDir
+    -c $Configuration -r win-x64 --no-self-contained `
+    -p:PublishSingleFile=true `
+    -p:DebugType=none `
+    -p:DebugSymbols=false `
+    -p:Deterministic=true `
+    -o $OutDir
 if ($LASTEXITCODE -ne 0) { throw "App publish failed" }
 
 Copy-Item (Join-Path $tapOut 'TaskbarTap.dll') (Join-Path $OutDir 'TaskbarTap.dll') -Force

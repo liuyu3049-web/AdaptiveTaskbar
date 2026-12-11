@@ -27,7 +27,7 @@ internal sealed class TrayIconController : IDisposable
         _configPath = configPath;
         _config = config;
         _orchestrator = orchestrator;
-        _appIcon = CreateFluentTrayIcon();
+        _appIcon = LoadEmbeddedAppIcon() ?? CreateFluentTrayIcon();
         _menuFont = new Font("Microsoft YaHei UI", 9.5f);
 
         _menu = CreateStyledMenu(_menuFont);
@@ -246,6 +246,23 @@ internal sealed class TrayIconController : IDisposable
     {
         AppConfigStore.Save(_configPath, _config);
         _orchestrator.UpdateConfig(_config);
+    }
+
+    private static Icon? LoadEmbeddedAppIcon()
+    {
+        try
+        {
+            using var stream = typeof(TrayIconController).Assembly.GetManifestResourceStream("AdaptiveTaskbar.App.app.ico");
+            if (stream is not null)
+            {
+                return new Icon(stream, new Size(32, 32));
+            }
+        }
+        catch
+        {
+            // Fallback to procedural icon
+        }
+        return null;
     }
 
     private static Icon CreateFluentTrayIcon()

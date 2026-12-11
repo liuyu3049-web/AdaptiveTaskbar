@@ -87,7 +87,7 @@
 
 - [ ] **Step 1: Verify/install build toolchains and initialize Git**
 
-Check `dotnet --list-sdks` and `vswhere`; if `.NET 8 SDK` is missing run `winget install --id Microsoft.DotNet.SDK.8 --accept-package-agreements --accept-source-agreements`; if MSVC/Windows SDK is missing run `winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended" --accept-package-agreements --accept-source-agreements`. Initialize git in `d:\Antigravity\Windows`, create `.gitignore` (ignoring `bin/`, `obj/`, `dist/`, `.vs/`), and commit the spec and plan docs.
+Check `dotnet --list-sdks` and `vswhere`; if `.NET 8 SDK` is missing run `winget install --id Microsoft.DotNet.SDK.8 --accept-package-agreements --accept-source-agreements`; if MSVC/Windows SDK is missing run `winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended" --accept-package-agreements --accept-source-agreements`. Initialize git in the repository root, create `.gitignore` (ignoring `bin/`, `obj/`, `dist/`, `.vs/`), and commit the spec and plan docs.
 
 - [ ] **Step 2: Scaffold solution and Core/Test projects**
 
