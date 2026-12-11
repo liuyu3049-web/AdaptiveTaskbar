@@ -48,10 +48,6 @@ internal static class Program
                 "Windows 11 同一时间仅允许一个任务栏 XAML 美化工具挂载。请先退出 TranslucentTB，再右键托盘点击“重新挂载任务栏”。",
                 ToolTipIcon.Warning);
         }
-        else if (!injectResult.Success)
-        {
-            tray.ShowBalloon("任务栏挂载提示", injectResult.Message, ToolTipIcon.Warning);
-        }
 
         Application.Run();
     }

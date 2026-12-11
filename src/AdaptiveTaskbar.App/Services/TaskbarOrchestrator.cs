@@ -61,6 +61,10 @@ internal sealed class TaskbarOrchestrator : IDisposable
     private readonly System.Windows.Forms.Timer _pollTimer;
     private readonly System.Windows.Forms.Timer _animationTimer;
     private readonly System.Windows.Forms.Timer _recoveryTimer;
+    private readonly System.Windows.Forms.Timer _attachWatchdogTimer;
+    private readonly System.Windows.Forms.Timer _postConnectRefreshTimer;
+    private int _attachRetryCount;
+    private const int MaxAttachRetries = 25;
 
     private AppConfig _config;
     private HashSet<string> _excludedSet;
@@ -109,13 +113,27 @@ internal sealed class TaskbarOrchestrator : IDisposable
             ReattachAndRefresh();
         };
 
+        _attachWatchdogTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+        _attachWatchdogTimer.Tick += (_, _) => OnAttachWatchdogTick();
+
+        _postConnectRefreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+        _postConnectRefreshTimer.Tick += (_, _) =>
+        {
+            _postConnectRefreshTimer.Stop();
+            EvaluateAndApply(forcePush: true);
+        };
+
         _pipeServer.ClientConnected += () =>
         {
             _uiContext.Post(_ =>
             {
                 if (!_disposed)
                 {
+                    _attachWatchdogTimer.Stop();
+                    _attachRetryCount = 0;
                     EvaluateAndApply(forcePush: true);
+                    _postConnectRefreshTimer.Stop();
+                    _postConnectRefreshTimer.Start();
                 }
             }, null);
         };
@@ -125,18 +143,80 @@ internal sealed class TaskbarOrchestrator : IDisposable
     {
         _pipeServer.Start();
         InstallHooks();
+        _attachRetryCount = 0;
         var result = _injector.InjectIntoExplorer(_tapDllPath);
+        LogStartup($"Start inject: success={result.Success} hr=0x{result.HResult:X8} msg={result.Message}");
         EvaluateAndApply(forcePush: true);
+        if (!_pipeServer.HasConnectedClient)
+        {
+            _attachWatchdogTimer.Start();
+        }
         return result;
     }
 
     public TapInjectionResult ReattachAndRefresh()
     {
         _monitorStates.Clear();
+        _attachRetryCount = 0;
         var result = _injector.InjectIntoExplorer(_tapDllPath);
+        LogStartup($"Reattach inject: success={result.Success} hr=0x{result.HResult:X8} msg={result.Message}");
         StatusMessage?.Invoke(result.Message);
         EvaluateAndApply(forcePush: true);
+        if (!_pipeServer.HasConnectedClient)
+        {
+            _attachWatchdogTimer.Start();
+        }
         return result;
+    }
+
+    private void OnAttachWatchdogTick()
+    {
+        if (_disposed || _pipeServer.HasConnectedClient)
+        {
+            _attachWatchdogTimer.Stop();
+            return;
+        }
+
+        if (System.Diagnostics.Process.GetProcessesByName("TranslucentTB").Length > 0)
+        {
+            _attachWatchdogTimer.Stop();
+            return;
+        }
+
+        _attachRetryCount++;
+        var result = _injector.InjectIntoExplorer(_tapDllPath);
+        LogStartup($"Watchdog retry #{_attachRetryCount}: success={result.Success} hr=0x{result.HResult:X8} connected={_pipeServer.HasConnectedClient}");
+        if (result.Success)
+        {
+            EvaluateAndApply(forcePush: true);
+        }
+
+        if (_attachRetryCount >= MaxAttachRetries)
+        {
+            _attachWatchdogTimer.Stop();
+            if (!_pipeServer.HasConnectedClient)
+            {
+                StatusMessage?.Invoke(result.Message);
+            }
+        }
+    }
+
+    private static void LogStartup(string line)
+    {
+        try
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AdaptiveTaskbar");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(
+                Path.Combine(dir, "startup.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {line}{Environment.NewLine}");
+        }
+        catch
+        {
+            // ignore logging failures
+        }
     }
 
     public void UpdateConfig(AppConfig config)
@@ -266,7 +346,11 @@ internal sealed class TaskbarOrchestrator : IDisposable
             if (!eval.FreezeSampling)
             {
                 anyActiveAdaptive = true;
-                var strip = DominantColorExtractor.ComputeSamplingStrip(snapshot.MonitorBounds, snapshot.TaskbarBounds, snapshot.Edge);
+                var strip = DominantColorExtractor.ComputeSamplingStrip(
+                    snapshot.MonitorBounds,
+                    snapshot.TaskbarBounds,
+                    snapshot.Edge,
+                    _config.BottomTaskbarSamplingMode);
                 var sampled = _sampler.SampleStrip(strip, eval.OccludingRects);
                 if (sampled.HasValue)
                 {
@@ -315,7 +399,11 @@ internal sealed class TaskbarOrchestrator : IDisposable
     {
         if (_config.DesktopTextMode == DesktopTextMode.Auto && !eval.FreezeSampling)
         {
-            var strip = DominantColorExtractor.ComputeSamplingStrip(snapshot.MonitorBounds, snapshot.TaskbarBounds, snapshot.Edge);
+            var strip = DominantColorExtractor.ComputeSamplingStrip(
+                snapshot.MonitorBounds,
+                snapshot.TaskbarBounds,
+                snapshot.Edge,
+                _config.BottomTaskbarSamplingMode);
             var sampled = _sampler.SampleStrip(strip, eval.OccludingRects);
             if (sampled.HasValue)
             {
@@ -420,6 +508,8 @@ internal sealed class TaskbarOrchestrator : IDisposable
         _pollTimer.Dispose();
         _animationTimer.Dispose();
         _recoveryTimer.Dispose();
+        _attachWatchdogTimer.Dispose();
+        _postConnectRefreshTimer.Dispose();
 
         foreach (nint hook in _winEventHooks)
         {

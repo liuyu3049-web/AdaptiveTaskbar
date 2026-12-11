@@ -17,6 +17,12 @@ constexpr GUID CLSID_TaskbarTapSite =
 
 extern std::atomic<long> g_dllRefCount;
 
+struct TrackedXamlSource {
+    xaml_abi::InstanceHandle handle = 0;
+    HWND taskbar_hwnd = nullptr;
+    xaml_abi::ComPtr<xaml_abi::IDesktopWindowXamlSource> source;
+};
+
 struct TrackedImeTextBlock {
     void* identity = nullptr;
     xaml_abi::ComPtr<xaml_abi::ITextBlock> text_block;
@@ -108,6 +114,7 @@ private:
     void HandleTaskbarFrameAdded(xaml_abi::InstanceHandle handle) noexcept;
     void HandleLazyChildAdded(xaml_abi::InstanceHandle handle, const wchar_t* elemName, bool isSystemTray) noexcept;
     void HandleElementRemoved(xaml_abi::InstanceHandle handle) noexcept;
+    void RefreshXamlSourceContentMap() noexcept;
     void TryResolvePendingFrames() noexcept;
 
     HWND FindTaskbarHwndForElement(IInspectable* element) noexcept;
@@ -134,6 +141,7 @@ private:
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrushFactory> solid_brush_factory_;
     xaml_abi::ComPtr<xaml_abi::IAcrylicBrushFactory> acrylic_brush_factory_;
 
+    std::vector<TrackedXamlSource> tracked_xaml_sources_;
     std::unordered_map<void*, HWND> source_content_to_hwnd_;
     std::unordered_map<xaml_abi::InstanceHandle, void*> source_handle_to_content_id_;
     std::unordered_map<HWND, TrackedTaskbar> taskbars_;

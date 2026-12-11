@@ -12,6 +12,7 @@ public sealed class AppConfigTests
         Assert.True(cfg.Enabled);
         Assert.Equal(TaskbarAppearanceMode.Clear, cfg.DesktopStyle);
         Assert.Equal(DesktopTextMode.Auto, cfg.DesktopTextMode);
+        Assert.Equal(BottomTaskbarSamplingMode.BottomEdge, cfg.BottomTaskbarSamplingMode);
         Assert.Equal(160, cfg.TransitionDurationMs);
         Assert.Equal(300, cfg.PollIntervalMs);
         Assert.Equal(0.42, cfg.LuminanceHighThreshold);

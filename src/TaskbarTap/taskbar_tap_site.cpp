@@ -235,6 +235,7 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::SetSite(IUnknown* pUnkSite) {
 
             std::lock_guard<std::mutex> lock(mutex_);
             taskbars_.clear();
+            tracked_xaml_sources_.clear();
             source_content_to_hwnd_.clear();
             source_handle_to_content_id_.clear();
             pending_frame_handles_.clear();
@@ -306,6 +307,14 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::OnVisualTreeChange(
                                  Contains(element.Name, L"Language") ||
                                  Contains(element.Name, L"Input"))) {
                 HandleLazyChildAdded(element.Handle, element.Name, false);
+            }
+            bool hasPending = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                hasPending = !pending_frame_handles_.empty();
+            }
+            if (hasPending) {
+                TryResolvePendingFrames();
             }
         } else if (mutationType == VisualMutationType::Remove) {
             HandleElementRemoved(element.Handle);
@@ -681,19 +690,47 @@ void TaskbarTapSite::HandleDesktopWindowXamlSourceAdded(InstanceHandle handle) n
     ComPtr<IDesktopWindowXamlSource> xamlSrc;
     if (FAILED(insp->QueryInterface(IID_IDesktopWindowXamlSource, xamlSrc.PutVoid())) || !xamlSrc) return;
 
-    ComPtr<IUIElement> content;
-    if (FAILED(xamlSrc->get_Content(content.Put())) || !content) return;
-
-    void* contentId = GetComIdentity(content.Get());
-    if (!contentId) return;
-
+    // Always record the DesktopWindowXamlSource even if .Content is still null at Windows boot;
+    // Content is frequently assigned right after the source enters the visual tree.
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        source_content_to_hwnd_[contentId] = rootHwnd;
-        source_handle_to_content_id_[handle] = contentId;
+        bool exists = false;
+        for (auto& existing : tracked_xaml_sources_) {
+            if (existing.handle == handle) {
+                existing.taskbar_hwnd = rootHwnd;
+                existing.source = xamlSrc;
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            tracked_xaml_sources_.push_back(TrackedXamlSource{handle, rootHwnd, xamlSrc});
+        }
     }
 
+    RefreshXamlSourceContentMap();
     TryResolvePendingFrames();
+}
+
+void TaskbarTapSite::RefreshXamlSourceContentMap() noexcept {
+    std::vector<TrackedXamlSource> sources;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sources = tracked_xaml_sources_;
+    }
+
+    for (auto& s : sources) {
+        if (!s.source || !s.taskbar_hwnd) continue;
+        ComPtr<IUIElement> content;
+        if (SUCCEEDED(s.source->get_Content(content.Put())) && content) {
+            void* contentId = GetComIdentity(content.Get());
+            if (contentId) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                source_content_to_hwnd_[contentId] = s.taskbar_hwnd;
+                source_handle_to_content_id_[s.handle] = contentId;
+            }
+        }
+    }
 }
 
 void TaskbarTapSite::HandleTaskbarFrameAdded(InstanceHandle handle) noexcept {
@@ -827,6 +864,14 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* 
 void TaskbarTapSite::HandleElementRemoved(InstanceHandle handle) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
 
+    for (auto it = tracked_xaml_sources_.begin(); it != tracked_xaml_sources_.end();) {
+        if (it->handle == handle) {
+            it = tracked_xaml_sources_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     auto srcIt = source_handle_to_content_id_.find(handle);
     if (srcIt != source_handle_to_content_id_.end()) {
         source_content_to_hwnd_.erase(srcIt->second);
@@ -880,9 +925,13 @@ HWND TaskbarTapSite::FindTaskbarHwndForElement(IInspectable* element) noexcept {
         return nullptr;
     }
 
+    std::vector<void*> ancestorIds;
+    ancestorIds.reserve(16);
+
     // Walk up full ancestor chain (immune to Win11 26H2 Border->ScrollContentPresenter->ScrollViewer wrappers)
     for (int depth = 0; depth < 32 && cur; ++depth) {
         void* id = GetComIdentity(cur.Get());
+        ancestorIds.push_back(id);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             auto it = source_content_to_hwnd_.find(id);
@@ -896,6 +945,18 @@ HWND TaskbarTapSite::FindTaskbarHwndForElement(IInspectable* element) noexcept {
             break;
         }
         cur = std::move(parent);
+    }
+
+    // Boot-time fallback: DesktopWindowXamlSource.Content may have just been assigned after source creation
+    RefreshXamlSourceContentMap();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (void* id : ancestorIds) {
+            auto it = source_content_to_hwnd_.find(id);
+            if (it != source_content_to_hwnd_.end()) {
+                return it->second;
+            }
+        }
     }
 
     return nullptr;

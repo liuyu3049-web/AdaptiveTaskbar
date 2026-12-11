@@ -18,11 +18,26 @@ public static class DominantColorExtractor
         public long SumB;
     }
 
-    public static IntRect ComputeSamplingStrip(IntRect monitorBounds, IntRect taskbarBounds, TaskbarEdge edge)
+    public static IntRect ComputeSamplingStrip(
+        IntRect monitorBounds,
+        IntRect taskbarBounds,
+        TaskbarEdge edge,
+        BottomTaskbarSamplingMode bottomMode = BottomTaskbarSamplingMode.BottomEdge)
     {
-        int top = edge == TaskbarEdge.Top
-            ? taskbarBounds.Bottom + StripOffsetPx
-            : monitorBounds.Top + StripOffsetPx;
+        int top;
+        if (edge == TaskbarEdge.Top)
+        {
+            top = taskbarBounds.Bottom + StripOffsetPx;
+        }
+        else if (bottomMode == BottomTaskbarSamplingMode.BottomEdge)
+        {
+            int bottom = taskbarBounds.Top - StripOffsetPx;
+            top = Math.Max(monitorBounds.Top, bottom - StripHeightPx);
+        }
+        else
+        {
+            top = monitorBounds.Top + StripOffsetPx;
+        }
 
         return new IntRect(monitorBounds.Left, top, monitorBounds.Right, top + StripHeightPx);
     }
