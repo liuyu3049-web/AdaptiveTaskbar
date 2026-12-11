@@ -14,7 +14,7 @@ Windows 11 自适应任务栏美化工具（替代 TranslucentTB 运行，原生
 
 1. **先退出 TranslucentTB**（Windows 11 同一时间仅允许一个程序通过 XAML Diagnostics 挂载任务栏）。
 2. 运行 `dist\AdaptiveTaskbar.App.exe`。
-3. 右键系统托盘图标可开关自适应融合、切换桌面文字颜色、管理应用排除列表、设置开机自启或重新挂载。
+3. 右键系统托盘图标可开关自适应融合、开关自适应任务栏分割线、切换桌面文字颜色、管理应用排除列表、设置开机自启或重新挂载。
 4. 配置文件默认位于 `%AppData%\AdaptiveTaskbar\config.json`（若程序同目录存在 `config.json` 则优先使用便携模式）。
 
 ## 从源码构建

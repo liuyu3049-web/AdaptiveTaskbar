@@ -36,14 +36,42 @@ public sealed class DominantColorExtractorTests
     }
 
     [Fact]
-    public void ComputeSamplingStrip_BottomTaskbar_AutoSamplesFlushBottomEdgeAboveTaskbar()
+    public void ComputeSamplingStrip_BottomTaskbar_AutoSamplesFlush3PxBottomEdgeAboveTaskbar()
     {
         var monitor = new IntRect(0, 0, 1920, 1080);
         var taskbar = new IntRect(0, 1032, 1920, 1080);
 
         var strip = DominantColorExtractor.ComputeSamplingStrip(monitor, taskbar, TaskbarEdge.Bottom);
 
-        Assert.Equal(new IntRect(0, 1028, 1920, 1031), strip);
+        Assert.Equal(new IntRect(0, 1029, 1920, 1032), strip);
+    }
+
+    [Fact]
+    public void ExtractFromBgraStrip_3RowWeighting_BeatsInnerViewportStrokeLikeEdge()
+    {
+        var edgeFrame = new RgbColor(239, 239, 239);
+        var innerStroke = new RgbColor(215, 215, 215);
+        // Row 0 = Top-3 (Edge inner stroke #D7D7D7), Row 1 = Top-2 (#EFEFEF), Row 2 = Top-1 (#EFEFEF)
+        var buffer = CreateStripBuffer(1000, 3, (_, y) => y == 0 ? innerStroke : edgeFrame);
+
+        var result = DominantColorExtractor.ExtractFromBgraStrip(
+            buffer, 1000, 3, stripLeftScreenX: 0, occludingRects: [], stripTopScreenY: 1029, stripBottomScreenY: 1032);
+
+        Assert.Equal(edgeFrame, result);
+    }
+
+    [Fact]
+    public void ExtractFromBgraStrip_3RowWeighting_BeatsOuter1PxWindowBorder()
+    {
+        var windowBg = new RgbColor(255, 255, 255);
+        var outerBorder = new RgbColor(180, 180, 180);
+        // Row 0 = Top-3 (bg), Row 1 = Top-2 (bg), Row 2 = Top-1 (1px border)
+        var buffer = CreateStripBuffer(1000, 3, (_, y) => y == 2 ? outerBorder : windowBg);
+
+        var result = DominantColorExtractor.ExtractFromBgraStrip(
+            buffer, 1000, 3, stripLeftScreenX: 0, occludingRects: [], stripTopScreenY: 1029, stripBottomScreenY: 1032);
+
+        Assert.Equal(windowBg, result);
     }
 
     [Fact]

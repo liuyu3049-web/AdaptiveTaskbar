@@ -6,7 +6,7 @@ public static class DominantColorExtractor
 {
     private const int TopEdgeOffsetPx = 2;
     private const int TopEdgeHeightPx = 4;
-    private const int BottomEdgeOffsetPx = 1;
+    private const int BottomEdgeOffsetPx = 0;
     private const int BottomEdgeHeightPx = 3;
     private const double HorizontalMarginRatio = 0.04;
     private const int MaxCandidateColumns = 64;
@@ -33,9 +33,9 @@ public static class DominantColorExtractor
         }
         else
         {
-            // Stay flush against the bottom of the maximized window (rows -4..-2) so
-            // browsers with thin rounded viewport frames (e.g. Edge) match their frame
-            // rather than jumping into webpage photos, while skipping any 1px seam at -1.
+            // Flush 3-row strip [Top-3, Top) immediately above the bottom taskbar:
+            // weighted [1, 2, 1] so row Top-2 dominates against both a 1px inner viewport
+            // border (e.g. Edge #D7D7D7 at Top-3) and a 1px outer window edge at Top-1.
             int bottom = taskbarBounds.Top - BottomEdgeOffsetPx;
             int top = Math.Max(monitorBounds.Top, bottom - BottomEdgeHeightPx);
             return new IntRect(monitorBounds.Left, top, monitorBounds.Right, bottom);
@@ -106,14 +106,15 @@ public static class DominantColorExtractor
                 byte g = bgraPixels[idx + 1];
                 byte r = bgraPixels[idx + 2];
 
+                int weight = (height == 3 && y == 1) ? 2 : 1;
                 int key = ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
                 buckets.TryGetValue(key, out var bucket);
-                bucket.Count++;
-                bucket.SumR += r;
-                bucket.SumG += g;
-                bucket.SumB += b;
+                bucket.Count += weight;
+                bucket.SumR += r * weight;
+                bucket.SumG += g * weight;
+                bucket.SumB += b * weight;
                 buckets[key] = bucket;
-                totalSamples++;
+                totalSamples += weight;
             }
         }
 

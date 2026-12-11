@@ -6,6 +6,7 @@ namespace AdaptiveTaskbar.Core.Models;
 public sealed class AppConfig
 {
     public bool Enabled { get; set; } = true;
+    public bool ShowTaskbarDivider { get; set; } = false;
     public DesktopTextMode DesktopTextMode { get; set; } = DesktopTextMode.Auto;
     public int TransitionDurationMs { get; set; } = 160;
     public int PollIntervalMs { get; set; } = 300;

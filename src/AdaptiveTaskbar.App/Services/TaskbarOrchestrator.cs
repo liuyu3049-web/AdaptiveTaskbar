@@ -400,7 +400,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
                     TapCommandType.SetTaskbarStyle,
                     TaskbarAppearanceMode.Solid,
                     state.CurrentTheme,
-                    HideBorder: true,
+                    HideBorder: !_config.ShowTaskbarDivider,
                     ColorArgb: currentColor.ToArgb(0xFF),
                     TargetHwnd: unchecked((ulong)snapshot.TaskbarHwnd));
 
@@ -496,7 +496,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
             TapCommandType.SetTaskbarStyle,
             TaskbarAppearanceMode.Clear,
             desktopTheme,
-            HideBorder: true,
+            HideBorder: !_config.ShowTaskbarDivider,
             ColorArgb: 0x00000000u,
             TargetHwnd: unchecked((ulong)snapshot.TaskbarHwnd));
 
@@ -530,7 +530,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
                 TapCommandType.SetTaskbarStyle,
                 TaskbarAppearanceMode.Solid,
                 state.CurrentTheme,
-                HideBorder: true,
+                HideBorder: !_config.ShowTaskbarDivider,
                 ColorArgb: color.ToArgb(0xFF),
                 TargetHwnd: unchecked((ulong)hwnd));
 

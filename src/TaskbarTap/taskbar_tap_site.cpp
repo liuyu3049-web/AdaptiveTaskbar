@@ -695,11 +695,7 @@ void TaskbarTapSite::RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept {
         if (tb.bg_fill_ui && tb.saved_fill_original) {
             tb.bg_fill_ui->put_Opacity(tb.original_fill_opacity);
         }
-        for (auto& stroke : tb.stroke_elements) {
-            if (stroke.ui) {
-                stroke.ui->put_Opacity(stroke.original_opacity);
-            }
-        }
+        RestoreStrokeElements(tb);
         if (tb.frame_fe2) {
             tb.frame_fe2->put_RequestedTheme(tb.saved_frame_theme_original ? tb.original_frame_theme : ElementTheme::Default);
         }
@@ -751,11 +747,7 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
             }
         }
 
-        for (auto& stroke : tb.stroke_elements) {
-            if (stroke.ui) {
-                stroke.ui->put_Opacity(hideBorder ? 0.0 : stroke.original_opacity);
-            }
-        }
+        ApplyDividerStyle(tb, hideBorder, theme);
 
         if (mode == TaskbarAppearanceMode::Solid) {
             WinUIColor c{
@@ -985,7 +977,8 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* 
         insp->QueryInterface(IID_IUIElement, snapshot.bg_fill_ui.PutVoid());
         insp->QueryInterface(IID_IShape, snapshot.bg_fill_shape.PutVoid());
     } else if (IsStrokeElementName(elemName)) {
-        TrackStrokeElement(snapshot, insp.Get(), handle);
+        bool isScreenEdge = elemName && std::wcscmp(elemName, L"ScreenEdgeStroke") == 0;
+        TrackStrokeElement(snapshot, insp.Get(), handle, isScreenEdge);
     } else {
         ComPtr<IDependencyObject> depObj;
         if (SUCCEEDED(insp->QueryInterface(IID_IDependencyObject, depObj.PutVoid())) && depObj) {
@@ -1184,7 +1177,7 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
             node->QueryInterface(IID_IUIElement, tb.bg_fill_ui.PutVoid());
             node->QueryInterface(IID_IShape, tb.bg_fill_shape.PutVoid());
         } else if (IsStrokeElementName(name.c_str())) {
-            TrackStrokeElement(tb, node.Get(), 0);
+            TrackStrokeElement(tb, node.Get(), 0, name == L"ScreenEdgeStroke");
         } else if (IsAttentionSurfaceName(name.c_str())) {
             TrackAttentionSurface(tb, node.Get(), 0);
         } else if (name.find(L"Language") != std::wstring::npos ||
@@ -1223,7 +1216,7 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
     }
 }
 
-void TaskbarTapSite::TrackStrokeElement(TrackedTaskbar& tb, IInspectable* elem, InstanceHandle handle) noexcept {
+void TaskbarTapSite::TrackStrokeElement(TrackedTaskbar& tb, IInspectable* elem, InstanceHandle handle, bool isScreenEdge) noexcept {
     if (!elem) return;
     ComPtr<IUIElement> ui;
     if (FAILED(elem->QueryInterface(IID_IUIElement, ui.PutVoid())) || !ui) return;
@@ -1241,9 +1234,89 @@ void TaskbarTapSite::TrackStrokeElement(TrackedTaskbar& tb, IInspectable* elem, 
     TrackedStrokeElement item;
     item.handle = handle;
     item.identity = id;
+    item.is_screen_edge = isScreenEdge;
     item.ui = ui;
     ui->get_Opacity(&item.original_opacity);
+
+    if (SUCCEEDED(elem->QueryInterface(IID_IShape, item.shape.PutVoid())) && item.shape) {
+        item.shape->get_Fill(item.original_fill.Put());
+    } else if (SUCCEEDED(elem->QueryInterface(IID_IBorder, item.border.PutVoid())) && item.border) {
+        item.border->get_Background(item.original_bg.Put());
+        item.border->get_BorderBrush(item.original_border_brush.Put());
+    }
+
     tb.stroke_elements.push_back(std::move(item));
+}
+
+void TaskbarTapSite::ApplyDividerStyle(TrackedTaskbar& tb, bool hideBorder, ElementTheme theme) noexcept {
+    if (hideBorder) {
+        for (auto& stroke : tb.stroke_elements) {
+            if (stroke.ui) {
+                stroke.ui->put_Opacity(0.0);
+            }
+        }
+        return;
+    }
+
+    auto factory = GetSolidBrushFactory();
+    if (factory) {
+        if (!tb.light_divider_brush) {
+            ComPtr<ISolidColorBrush> b;
+            // Subtle 18% white hairline for dark taskbars (Win11 Fluent divider aesthetic)
+            if (SUCCEEDED(factory->CreateInstanceWithColor({0x2E, 0xFF, 0xFF, 0xFF}, b.Put())) && b) {
+                b->QueryInterface(IID_IBrush, tb.light_divider_brush.PutVoid());
+            }
+        }
+        if (!tb.dark_divider_brush) {
+            ComPtr<ISolidColorBrush> b;
+            // Subtle 15% black hairline for light taskbars
+            if (SUCCEEDED(factory->CreateInstanceWithColor({0x26, 0x00, 0x00, 0x00}, b.Put())) && b) {
+                b->QueryInterface(IID_IBrush, tb.dark_divider_brush.PutVoid());
+            }
+        }
+    }
+
+    IBrush* adaptiveBrush = nullptr;
+    if (theme == ElementTheme::Dark) {
+        adaptiveBrush = tb.light_divider_brush.Get();
+    } else if (theme == ElementTheme::Light) {
+        adaptiveBrush = tb.dark_divider_brush.Get();
+    }
+
+    for (auto& stroke : tb.stroke_elements) {
+        if (!stroke.ui) continue;
+
+        // Keep ScreenEdgeStroke hidden so only the single clean window-facing divider (BackgroundStroke) renders
+        if (stroke.is_screen_edge) {
+            stroke.ui->put_Opacity(0.0);
+            continue;
+        }
+
+        if (stroke.shape) {
+            IBrush* fill = adaptiveBrush ? adaptiveBrush : stroke.original_fill.Get();
+            if (fill) stroke.shape->put_Fill(fill);
+        } else if (stroke.border) {
+            IBrush* bg = adaptiveBrush ? adaptiveBrush : stroke.original_bg.Get();
+            IBrush* bb = adaptiveBrush ? adaptiveBrush : stroke.original_border_brush.Get();
+            if (bg) stroke.border->put_Background(bg);
+            if (bb) stroke.border->put_BorderBrush(bb);
+        }
+        stroke.ui->put_Opacity(1.0);
+    }
+}
+
+void TaskbarTapSite::RestoreStrokeElements(TrackedTaskbar& tb) noexcept {
+    for (auto& stroke : tb.stroke_elements) {
+        if (stroke.shape && stroke.original_fill) {
+            stroke.shape->put_Fill(stroke.original_fill.Get());
+        } else if (stroke.border) {
+            if (stroke.original_bg) stroke.border->put_Background(stroke.original_bg.Get());
+            if (stroke.original_border_brush) stroke.border->put_BorderBrush(stroke.original_border_brush.Get());
+        }
+        if (stroke.ui) {
+            stroke.ui->put_Opacity(stroke.original_opacity);
+        }
+    }
 }
 
 void TaskbarTapSite::TrackAttentionSurface(TrackedTaskbar& tb, IInspectable* elem, InstanceHandle handle) noexcept {

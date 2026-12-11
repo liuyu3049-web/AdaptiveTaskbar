@@ -46,7 +46,13 @@ struct TrackedImeContainer {
 struct TrackedStrokeElement {
     xaml_abi::InstanceHandle handle = 0;
     void* identity = nullptr;
+    bool is_screen_edge = false;
     xaml_abi::ComPtr<xaml_abi::IUIElement> ui;
+    xaml_abi::ComPtr<xaml_abi::IShape> shape;
+    xaml_abi::ComPtr<xaml_abi::IBorder> border;
+    xaml_abi::ComPtr<xaml_abi::IBrush> original_fill;
+    xaml_abi::ComPtr<xaml_abi::IBrush> original_bg;
+    xaml_abi::ComPtr<xaml_abi::IBrush> original_border_brush;
     double original_opacity = 1.0;
 };
 
@@ -80,6 +86,8 @@ struct TrackedTaskbar {
     xaml_abi::ComPtr<xaml_abi::IBrush> reusable_solid_brush_iface;
     xaml_abi::ComPtr<xaml_abi::IBrush> white_text_brush;
     xaml_abi::ComPtr<xaml_abi::IBrush> black_text_brush;
+    xaml_abi::ComPtr<xaml_abi::IBrush> light_divider_brush;
+    xaml_abi::ComPtr<xaml_abi::IBrush> dark_divider_brush;
     xaml_abi::ComPtr<xaml_abi::IBrush> transparent_brush;
 
     std::vector<TrackedStrokeElement> stroke_elements;
@@ -147,7 +155,9 @@ private:
     void ApplyThemeToImeElements(TrackedTaskbar& tb, xaml_abi::ElementTheme theme) noexcept;
     void RestoreImeElements(TrackedTaskbar& tb) noexcept;
 
-    void TrackStrokeElement(TrackedTaskbar& tb, IInspectable* elem, xaml_abi::InstanceHandle handle) noexcept;
+    void TrackStrokeElement(TrackedTaskbar& tb, IInspectable* elem, xaml_abi::InstanceHandle handle, bool isScreenEdge) noexcept;
+    void ApplyDividerStyle(TrackedTaskbar& tb, bool hideBorder, xaml_abi::ElementTheme theme) noexcept;
+    void RestoreStrokeElements(TrackedTaskbar& tb) noexcept;
     void TrackAttentionSurface(TrackedTaskbar& tb, IInspectable* elem, xaml_abi::InstanceHandle handle) noexcept;
     void UnregisterAttentionSurfaces(TrackedTaskbar& tb) noexcept;
     xaml_abi::ComPtr<xaml_abi::IBrush> EnsureTransparentBrush(TrackedTaskbar& tb) noexcept;

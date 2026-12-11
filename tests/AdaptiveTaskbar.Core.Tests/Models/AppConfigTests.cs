@@ -10,6 +10,7 @@ public sealed class AppConfigTests
     {
         var cfg = AppConfigStore.Load(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json"));
         Assert.True(cfg.Enabled);
+        Assert.False(cfg.ShowTaskbarDivider);
         Assert.Equal(DesktopTextMode.Auto, cfg.DesktopTextMode);
         Assert.Equal(160, cfg.TransitionDurationMs);
         Assert.Equal(300, cfg.PollIntervalMs);
@@ -28,11 +29,13 @@ public sealed class AppConfigTests
         {
             var cfg = new AppConfig
             {
+                ShowTaskbarDivider = true,
                 DesktopTextMode = DesktopTextMode.White,
                 ExcludedProcesses = ["vlc", "notepad"]
             };
             AppConfigStore.Save(path, cfg);
             var loaded = AppConfigStore.Load(path);
+            Assert.True(loaded.ShowTaskbarDivider);
             Assert.Equal(DesktopTextMode.White, loaded.DesktopTextMode);
             Assert.Equal(["vlc", "notepad"], loaded.ExcludedProcesses);
         }

@@ -16,6 +16,7 @@ internal sealed class TrayIconController : IDisposable
     private readonly ContextMenuStrip _menu;
 
     private readonly ToolStripMenuItem _enabledItem;
+    private readonly ToolStripMenuItem _showDividerItem;
     private readonly Dictionary<DesktopTextMode, ToolStripMenuItem> _desktopTextItems = new();
     private readonly ToolStripMenuItem _excludeRecentItem;
     private readonly ToolStripMenuItem _startupItem;
@@ -37,6 +38,15 @@ internal sealed class TrayIconController : IDisposable
         _enabledItem.Click += (_, _) =>
         {
             _config.Enabled = _enabledItem.Checked;
+            SaveAndApply();
+        };
+
+        _showDividerItem = CreateMenuItem("显示任务栏分割线");
+        _showDividerItem.CheckOnClick = true;
+        _showDividerItem.Checked = _config.ShowTaskbarDivider;
+        _showDividerItem.Click += (_, _) =>
+        {
+            _config.ShowTaskbarDivider = _showDividerItem.Checked;
             SaveAndApply();
         };
 
@@ -85,6 +95,7 @@ internal sealed class TrayIconController : IDisposable
         exitItem.Click += (_, _) => Application.Exit();
 
         _menu.Items.Add(_enabledItem);
+        _menu.Items.Add(_showDividerItem);
         _menu.Items.Add(desktopTextMenu);
         _menu.Items.Add(excludeMenu);
         _menu.Items.Add(new ToolStripSeparator());
