@@ -11,13 +11,12 @@ public sealed class AppConfigTests
         var cfg = AppConfigStore.Load(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json"));
         Assert.True(cfg.Enabled);
         Assert.Equal(DesktopTextMode.Auto, cfg.DesktopTextMode);
-        Assert.Equal(BottomTaskbarSamplingMode.BottomEdge, cfg.BottomTaskbarSamplingMode);
         Assert.Equal(160, cfg.TransitionDurationMs);
         Assert.Equal(300, cfg.PollIntervalMs);
         Assert.Equal(0.42, cfg.LuminanceHighThreshold);
         Assert.Equal(0.36, cfg.LuminanceLowThreshold);
         Assert.Equal(0.39, cfg.LuminanceInitialThreshold);
-        Assert.Equal(6.0, cfg.ColorChangeMinDistance);
+        Assert.Equal(1.5, cfg.ColorChangeMinDistance);
         Assert.Empty(cfg.ExcludedProcesses);
     }
 
@@ -30,13 +29,11 @@ public sealed class AppConfigTests
             var cfg = new AppConfig
             {
                 DesktopTextMode = DesktopTextMode.White,
-                BottomTaskbarSamplingMode = BottomTaskbarSamplingMode.TopEdge,
                 ExcludedProcesses = ["vlc", "notepad"]
             };
             AppConfigStore.Save(path, cfg);
             var loaded = AppConfigStore.Load(path);
             Assert.Equal(DesktopTextMode.White, loaded.DesktopTextMode);
-            Assert.Equal(BottomTaskbarSamplingMode.TopEdge, loaded.BottomTaskbarSamplingMode);
             Assert.Equal(["vlc", "notepad"], loaded.ExcludedProcesses);
         }
         finally

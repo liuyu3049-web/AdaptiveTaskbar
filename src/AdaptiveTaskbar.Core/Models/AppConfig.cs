@@ -7,13 +7,12 @@ public sealed class AppConfig
 {
     public bool Enabled { get; set; } = true;
     public DesktopTextMode DesktopTextMode { get; set; } = DesktopTextMode.Auto;
-    public BottomTaskbarSamplingMode BottomTaskbarSamplingMode { get; set; } = BottomTaskbarSamplingMode.BottomEdge;
     public int TransitionDurationMs { get; set; } = 160;
     public int PollIntervalMs { get; set; } = 300;
     public double LuminanceHighThreshold { get; set; } = 0.42;
     public double LuminanceLowThreshold { get; set; } = 0.36;
     public double LuminanceInitialThreshold { get; set; } = 0.39;
-    public double ColorChangeMinDistance { get; set; } = 6.0;
+    public double ColorChangeMinDistance { get; set; } = 1.5;
     public List<string> ExcludedProcesses { get; set; } = [];
 }
 

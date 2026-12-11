@@ -25,38 +25,25 @@ public sealed class DominantColorExtractorTests
     }
 
     [Fact]
-    public void ComputeSamplingStrip_TopTaskbar_PlacesStrip4PxBelowTaskbar()
+    public void ComputeSamplingStrip_TopTaskbar_AutoSamplesTopEdgeJustBelowTaskbar()
     {
         var monitor = new IntRect(0, 0, 1920, 1080);
         var taskbar = new IntRect(0, 0, 1920, 48);
 
         var strip = DominantColorExtractor.ComputeSamplingStrip(monitor, taskbar, TaskbarEdge.Top);
 
-        Assert.Equal(new IntRect(0, 52, 1920, 58), strip);
+        Assert.Equal(new IntRect(0, 50, 1920, 54), strip);
     }
 
     [Fact]
-    public void ComputeSamplingStrip_BottomTaskbar_TopEdgeMode_PlacesStripAtWindowTopEdge()
+    public void ComputeSamplingStrip_BottomTaskbar_AutoSamplesFlushBottomEdgeAboveTaskbar()
     {
         var monitor = new IntRect(0, 0, 1920, 1080);
         var taskbar = new IntRect(0, 1032, 1920, 1080);
 
-        var strip = DominantColorExtractor.ComputeSamplingStrip(
-            monitor, taskbar, TaskbarEdge.Bottom, BottomTaskbarSamplingMode.TopEdge);
+        var strip = DominantColorExtractor.ComputeSamplingStrip(monitor, taskbar, TaskbarEdge.Bottom);
 
-        Assert.Equal(new IntRect(0, 4, 1920, 10), strip);
-    }
-
-    [Fact]
-    public void ComputeSamplingStrip_BottomTaskbar_BottomEdgeMode_PlacesStrip4PxAboveTaskbar()
-    {
-        var monitor = new IntRect(0, 0, 1920, 1080);
-        var taskbar = new IntRect(0, 1032, 1920, 1080);
-
-        var strip = DominantColorExtractor.ComputeSamplingStrip(
-            monitor, taskbar, TaskbarEdge.Bottom, BottomTaskbarSamplingMode.BottomEdge);
-
-        Assert.Equal(new IntRect(0, 1022, 1920, 1028), strip);
+        Assert.Equal(new IntRect(0, 1028, 1920, 1031), strip);
     }
 
     [Fact]

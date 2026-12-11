@@ -17,7 +17,6 @@ internal sealed class TrayIconController : IDisposable
 
     private readonly ToolStripMenuItem _enabledItem;
     private readonly Dictionary<DesktopTextMode, ToolStripMenuItem> _desktopTextItems = new();
-    private readonly Dictionary<BottomTaskbarSamplingMode, ToolStripMenuItem> _bottomFusionItems = new();
     private readonly ToolStripMenuItem _excludeRecentItem;
     private readonly ToolStripMenuItem _startupItem;
     private ExclusionManagerForm? _exclusionForm;
@@ -47,11 +46,6 @@ internal sealed class TrayIconController : IDisposable
         AddDesktopTextOption(desktopTextMenu, "白色文字", DesktopTextMode.White);
         AddDesktopTextOption(desktopTextMenu, "黑色文字", DesktopTextMode.Black);
         AddDesktopTextOption(desktopTextMenu, "跟随系统主题", DesktopTextMode.System);
-
-        var bottomFusionMenu = CreateMenuItem("底端任务栏融合");
-        StyleSubMenu(bottomFusionMenu);
-        AddBottomFusionOption(bottomFusionMenu, "底端融合（窗口底边）", BottomTaskbarSamplingMode.BottomEdge);
-        AddBottomFusionOption(bottomFusionMenu, "顶端融合（窗口顶边）", BottomTaskbarSamplingMode.TopEdge);
 
         var excludeMenu = CreateMenuItem("应用排除列表");
         StyleSubMenu(excludeMenu);
@@ -92,7 +86,6 @@ internal sealed class TrayIconController : IDisposable
 
         _menu.Items.Add(_enabledItem);
         _menu.Items.Add(desktopTextMenu);
-        _menu.Items.Add(bottomFusionMenu);
         _menu.Items.Add(excludeMenu);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_startupItem);
@@ -183,23 +176,6 @@ internal sealed class TrayIconController : IDisposable
             SaveAndApply();
         };
         _desktopTextItems[mode] = item;
-        parent.DropDownItems.Add(item);
-    }
-
-    private void AddBottomFusionOption(ToolStripMenuItem parent, string label, BottomTaskbarSamplingMode mode)
-    {
-        var item = CreateMenuItem(label);
-        item.Checked = _config.BottomTaskbarSamplingMode == mode;
-        item.Click += (_, _) =>
-        {
-            _config.BottomTaskbarSamplingMode = mode;
-            foreach (var kv in _bottomFusionItems)
-            {
-                kv.Value.Checked = kv.Key == mode;
-            }
-            SaveAndApply();
-        };
-        _bottomFusionItems[mode] = item;
         parent.DropDownItems.Add(item);
     }
 

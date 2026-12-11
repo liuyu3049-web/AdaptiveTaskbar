@@ -4,8 +4,10 @@ namespace AdaptiveTaskbar.Core.Sampling;
 
 public static class DominantColorExtractor
 {
-    private const int StripOffsetPx = 4;
-    private const int StripHeightPx = 6;
+    private const int TopEdgeOffsetPx = 2;
+    private const int TopEdgeHeightPx = 4;
+    private const int BottomEdgeOffsetPx = 1;
+    private const int BottomEdgeHeightPx = 3;
     private const double HorizontalMarginRatio = 0.04;
     private const int MaxCandidateColumns = 64;
     private const double MaxOccludedRatio = 0.80;
@@ -21,25 +23,23 @@ public static class DominantColorExtractor
     public static IntRect ComputeSamplingStrip(
         IntRect monitorBounds,
         IntRect taskbarBounds,
-        TaskbarEdge edge,
-        BottomTaskbarSamplingMode bottomMode = BottomTaskbarSamplingMode.BottomEdge)
+        TaskbarEdge edge)
     {
-        int top;
         if (edge == TaskbarEdge.Top)
         {
-            top = taskbarBounds.Bottom + StripOffsetPx;
-        }
-        else if (bottomMode == BottomTaskbarSamplingMode.BottomEdge)
-        {
-            int bottom = taskbarBounds.Top - StripOffsetPx;
-            top = Math.Max(monitorBounds.Top, bottom - StripHeightPx);
+            int top = taskbarBounds.Bottom + TopEdgeOffsetPx;
+            int bottom = Math.Min(monitorBounds.Bottom, top + TopEdgeHeightPx);
+            return new IntRect(monitorBounds.Left, top, monitorBounds.Right, bottom);
         }
         else
         {
-            top = monitorBounds.Top + StripOffsetPx;
+            // Stay flush against the bottom of the maximized window (rows -4..-2) so
+            // browsers with thin rounded viewport frames (e.g. Edge) match their frame
+            // rather than jumping into webpage photos, while skipping any 1px seam at -1.
+            int bottom = taskbarBounds.Top - BottomEdgeOffsetPx;
+            int top = Math.Max(monitorBounds.Top, bottom - BottomEdgeHeightPx);
+            return new IntRect(monitorBounds.Left, top, monitorBounds.Right, bottom);
         }
-
-        return new IntRect(monitorBounds.Left, top, monitorBounds.Right, top + StripHeightPx);
     }
 
     public static RgbColor? ExtractFromBgraStrip(
@@ -106,7 +106,7 @@ public static class DominantColorExtractor
                 byte g = bgraPixels[idx + 1];
                 byte r = bgraPixels[idx + 2];
 
-                int key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+                int key = ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
                 buckets.TryGetValue(key, out var bucket);
                 bucket.Count++;
                 bucket.SumR += r;

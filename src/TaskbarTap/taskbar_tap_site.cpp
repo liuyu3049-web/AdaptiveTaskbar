@@ -76,11 +76,27 @@ bool IsAttentionRedBrush(IBrush* brush) noexcept {
     if (FAILED(solid->get_Color(&c))) {
         return false;
     }
-    // Windows 11 RequestingAttention uses reddish/maroon CriticalBackground tint (R notably > G and B),
-    // whereas normal/hover/active button backplates are neutral grayscale/white (R ~= G ~= B).
+    // Windows 11 RequestingAttention uses reddish/pink/maroon CriticalBackground & CriticalBorder tint
+    // (R notably > G and B), whereas normal/hover/active backplates are neutral grayscale/white (R ~= G ~= B).
     return c.A > 0 &&
-           static_cast<int>(c.R) > static_cast<int>(c.G) + 15 &&
-           static_cast<int>(c.R) > static_cast<int>(c.B) + 15;
+           static_cast<int>(c.R) > static_cast<int>(c.G) + 12 &&
+           static_cast<int>(c.R) > static_cast<int>(c.B) + 12;
+}
+
+bool IsSameComObject(IUnknown* a, IUnknown* b) noexcept {
+    if (a == b) return true;
+    if (!a || !b) return false;
+    ComPtr<IUnknown> ia;
+    ComPtr<IUnknown> ib;
+    if (FAILED(a->QueryInterface(IID_IUnknown, ia.PutVoid()))) return false;
+    if (FAILED(b->QueryInterface(IID_IUnknown, ib.PutVoid()))) return false;
+    return ia.Get() == ib.Get();
+}
+
+bool IsStrokeElementName(const wchar_t* name) noexcept {
+    if (!name) return false;
+    return std::wcscmp(name, L"BackgroundStroke") == 0 ||
+           std::wcscmp(name, L"ScreenEdgeStroke") == 0;
 }
 
 bool IsAttentionSurfaceName(const wchar_t* name) noexcept {
@@ -90,38 +106,67 @@ bool IsAttentionSurfaceName(const wchar_t* name) noexcept {
            std::wcscmp(name, L"BackgroundBorder") == 0;
 }
 
-void SuppressAttentionBorderIfRed(IBorder* border, IBrush* transparentBrush) noexcept {
+void SuppressAttentionBorderIfRed(IBorder* border, IBrush* transparentBrush, bool& suppressStroke) noexcept {
     if (!border || !transparentBrush) return;
 
     ComPtr<IBrush> bg;
-    if (SUCCEEDED(border->get_Background(bg.Put())) && IsAttentionRedBrush(bg.Get())) {
-        border->put_Background(transparentBrush);
+    if (SUCCEEDED(border->get_Background(bg.Put())) && bg) {
+        if (IsAttentionRedBrush(bg.Get())) {
+            suppressStroke = true;
+            border->put_Background(transparentBrush);
+            border->put_BorderBrush(transparentBrush);
+            return;
+        }
+        if (!IsSameComObject(bg.Get(), transparentBrush)) {
+            suppressStroke = false;
+        }
     }
 
     ComPtr<IBrush> bb;
-    if (SUCCEEDED(border->get_BorderBrush(bb.Put())) && IsAttentionRedBrush(bb.Get())) {
-        border->put_BorderBrush(transparentBrush);
+    if (SUCCEEDED(border->get_BorderBrush(bb.Put())) && bb) {
+        if (!IsSameComObject(bb.Get(), transparentBrush) &&
+            (suppressStroke || IsAttentionRedBrush(bb.Get()))) {
+            border->put_BorderBrush(transparentBrush);
+        }
     }
 }
 
-void SuppressAttentionShapeIfRed(IShape* shape, IBrush* transparentBrush) noexcept {
+void SuppressAttentionShapeIfRed(IShape* shape, IBrush* transparentBrush, bool& suppressStroke) noexcept {
     if (!shape || !transparentBrush) return;
 
     ComPtr<IBrush> fill;
-    if (SUCCEEDED(shape->get_Fill(fill.Put())) && IsAttentionRedBrush(fill.Get())) {
-        shape->put_Fill(transparentBrush);
+    if (SUCCEEDED(shape->get_Fill(fill.Put())) && fill) {
+        if (IsAttentionRedBrush(fill.Get())) {
+            suppressStroke = true;
+            shape->put_Fill(transparentBrush);
+            shape->put_Stroke(transparentBrush);
+            return;
+        }
+        if (!IsSameComObject(fill.Get(), transparentBrush)) {
+            suppressStroke = false;
+        }
     }
 
     ComPtr<IBrush> stroke;
-    if (SUCCEEDED(shape->get_Stroke(stroke.Put())) && IsAttentionRedBrush(stroke.Get())) {
-        shape->put_Stroke(transparentBrush);
+    if (SUCCEEDED(shape->get_Stroke(stroke.Put())) && stroke) {
+        if (!IsSameComObject(stroke.Get(), transparentBrush) &&
+            (suppressStroke || IsAttentionRedBrush(stroke.Get()))) {
+            shape->put_Stroke(transparentBrush);
+        }
     }
 }
 
 class AttentionSurfaceChangedCallback final : public IDependencyPropertyChangedCallback {
 public:
-    explicit AttentionSurfaceChangedCallback(ComPtr<IBrush> transparentBrush) noexcept
-        : transparent_brush_(std::move(transparentBrush)) {}
+    AttentionSurfaceChangedCallback(
+        ComPtr<IBrush> transparentBrush,
+        ComPtr<IInspectable> primaryDp,
+        ComPtr<IInspectable> strokeDp,
+        bool initialSuppressStroke) noexcept
+        : transparent_brush_(std::move(transparentBrush)),
+          primary_dp_(std::move(primaryDp)),
+          stroke_dp_(std::move(strokeDp)),
+          suppress_stroke_(initialSuppressStroke) {}
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
         if (!ppvObject) return E_POINTER;
@@ -144,17 +189,38 @@ public:
         return c;
     }
 
-    HRESULT STDMETHODCALLTYPE Invoke(IDependencyObject* sender, IInspectable* /*dp*/) override {
+    HRESULT STDMETHODCALLTYPE Invoke(IDependencyObject* sender, IInspectable* dp) override {
         try {
             if (!sender || !transparent_brush_) return S_OK;
+            bool isStrokeChange = stroke_dp_ && dp && IsSameComObject(dp, stroke_dp_.Get());
+
             ComPtr<IShape> shape;
             if (SUCCEEDED(sender->QueryInterface(IID_IShape, shape.PutVoid())) && shape) {
-                SuppressAttentionShapeIfRed(shape.Get(), transparent_brush_.Get());
+                if (isStrokeChange) {
+                    ComPtr<IBrush> stroke;
+                    if (SUCCEEDED(shape->get_Stroke(stroke.Put())) && stroke &&
+                        !IsSameComObject(stroke.Get(), transparent_brush_.Get()) &&
+                        (suppress_stroke_ || IsAttentionRedBrush(stroke.Get()))) {
+                        shape->put_Stroke(transparent_brush_.Get());
+                    }
+                } else {
+                    SuppressAttentionShapeIfRed(shape.Get(), transparent_brush_.Get(), suppress_stroke_);
+                }
                 return S_OK;
             }
+
             ComPtr<IBorder> border;
             if (SUCCEEDED(sender->QueryInterface(IID_IBorder, border.PutVoid())) && border) {
-                SuppressAttentionBorderIfRed(border.Get(), transparent_brush_.Get());
+                if (isStrokeChange) {
+                    ComPtr<IBrush> bb;
+                    if (SUCCEEDED(border->get_BorderBrush(bb.Put())) && bb &&
+                        !IsSameComObject(bb.Get(), transparent_brush_.Get()) &&
+                        (suppress_stroke_ || IsAttentionRedBrush(bb.Get()))) {
+                        border->put_BorderBrush(transparent_brush_.Get());
+                    }
+                } else {
+                    SuppressAttentionBorderIfRed(border.Get(), transparent_brush_.Get(), suppress_stroke_);
+                }
             }
         } catch (...) {
         }
@@ -164,6 +230,9 @@ public:
 private:
     std::atomic<long> ref_count_{1};
     ComPtr<IBrush> transparent_brush_;
+    ComPtr<IInspectable> primary_dp_;
+    ComPtr<IInspectable> stroke_dp_;
+    bool suppress_stroke_ = false;
 };
 
 // Agile WinRT callback owning TaskbarTapSite via RAII so refcounts never leak on teardown.
@@ -397,7 +466,7 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::OnVisualTreeChange(
                 }
             }
             if (element.Name && (std::wcscmp(element.Name, L"BackgroundFill") == 0 ||
-                                 std::wcscmp(element.Name, L"BackgroundStroke") == 0 ||
+                                 IsStrokeElementName(element.Name) ||
                                  IsAttentionSurfaceName(element.Name) ||
                                  Contains(element.Name, L"Language") ||
                                  Contains(element.Name, L"Input"))) {
@@ -626,8 +695,10 @@ void TaskbarTapSite::RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept {
         if (tb.bg_fill_ui && tb.saved_fill_original) {
             tb.bg_fill_ui->put_Opacity(tb.original_fill_opacity);
         }
-        if (tb.bg_stroke_ui && tb.saved_stroke_original) {
-            tb.bg_stroke_ui->put_Opacity(tb.original_stroke_opacity);
+        for (auto& stroke : tb.stroke_elements) {
+            if (stroke.ui) {
+                stroke.ui->put_Opacity(stroke.original_opacity);
+            }
         }
         if (tb.frame_fe2) {
             tb.frame_fe2->put_RequestedTheme(tb.saved_frame_theme_original ? tb.original_frame_theme : ElementTheme::Default);
@@ -645,7 +716,7 @@ void TaskbarTapSite::RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept {
 
 void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFrame& frame) noexcept {
     try {
-        if (!tb.bg_fill_ui || !tb.bg_stroke_ui || !tb.system_tray_fe2 || tb.ime_text_blocks.empty() || tb.attention_surfaces.empty()) {
+        if (!tb.bg_fill_ui || tb.stroke_elements.empty() || !tb.system_tray_fe2 || tb.ime_text_blocks.empty() || tb.attention_surfaces.empty()) {
             PopulateTaskbarChildren(tb);
         }
         CaptureOriginalsIfMissing(tb);
@@ -667,21 +738,23 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
         }
         ApplyThemeToImeElements(tb, theme);
 
-        // Strip any active dark-maroon RequestingAttention blocks while preserving the red underline indicator
+        // Strip any active dark-maroon RequestingAttention blocks & red outlines while preserving the red underline indicator
         auto transBrush = EnsureTransparentBrush(tb);
         if (transBrush) {
             for (auto& surface : tb.attention_surfaces) {
                 if (surface.shape) {
-                    SuppressAttentionShapeIfRed(surface.shape.Get(), transBrush.Get());
+                    SuppressAttentionShapeIfRed(surface.shape.Get(), transBrush.Get(), surface.suppressed_attention);
                 }
                 if (surface.border) {
-                    SuppressAttentionBorderIfRed(surface.border.Get(), transBrush.Get());
+                    SuppressAttentionBorderIfRed(surface.border.Get(), transBrush.Get(), surface.suppressed_attention);
                 }
             }
         }
 
-        if (tb.bg_stroke_ui) {
-            tb.bg_stroke_ui->put_Opacity(hideBorder ? 0.0 : tb.original_stroke_opacity);
+        for (auto& stroke : tb.stroke_elements) {
+            if (stroke.ui) {
+                stroke.ui->put_Opacity(hideBorder ? 0.0 : stroke.original_opacity);
+            }
         }
 
         if (mode == TaskbarAppearanceMode::Solid) {
@@ -911,9 +984,8 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* 
         snapshot.bg_fill_handle = handle;
         insp->QueryInterface(IID_IUIElement, snapshot.bg_fill_ui.PutVoid());
         insp->QueryInterface(IID_IShape, snapshot.bg_fill_shape.PutVoid());
-    } else if (elemName && std::wcscmp(elemName, L"BackgroundStroke") == 0) {
-        snapshot.bg_stroke_handle = handle;
-        insp->QueryInterface(IID_IUIElement, snapshot.bg_stroke_ui.PutVoid());
+    } else if (IsStrokeElementName(elemName)) {
+        TrackStrokeElement(snapshot, insp.Get(), handle);
     } else {
         ComPtr<IDependencyObject> depObj;
         if (SUCCEEDED(insp->QueryInterface(IID_IDependencyObject, depObj.PutVoid())) && depObj) {
@@ -938,9 +1010,13 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* 
 
 void TaskbarTapSite::HandleElementRemoved(InstanceHandle handle) noexcept {
     ComPtr<IInspectable> borderBgProp = GetBorderBackgroundProperty();
+    ComPtr<IInspectable> borderBrushProp = GetBorderBorderBrushProperty();
     ComPtr<IInspectable> shapeFillProp = GetShapeFillProperty();
-    std::vector<std::pair<ComPtr<IDependencyObject2>, int64_t>> borderCallbacksToUnregister;
-    std::vector<std::pair<ComPtr<IDependencyObject2>, int64_t>> shapeCallbacksToUnregister;
+    ComPtr<IInspectable> shapeStrokeProp = GetShapeStrokeProperty();
+    std::vector<std::pair<ComPtr<IDependencyObject2>, int64_t>> borderBgToUnregister;
+    std::vector<std::pair<ComPtr<IDependencyObject2>, int64_t>> borderBrushToUnregister;
+    std::vector<std::pair<ComPtr<IDependencyObject2>, int64_t>> shapeFillToUnregister;
+    std::vector<std::pair<ComPtr<IDependencyObject2>, int64_t>> shapeStrokeToUnregister;
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -964,12 +1040,10 @@ void TaskbarTapSite::HandleElementRemoved(InstanceHandle handle) noexcept {
             if (tb.frame_handle == handle) {
                 for (auto& surface : tb.attention_surfaces) {
                     if (surface.dep2) {
-                        if (surface.border_bg_token != 0) {
-                            borderCallbacksToUnregister.emplace_back(surface.dep2, surface.border_bg_token);
-                        }
-                        if (surface.shape_fill_token != 0) {
-                            shapeCallbacksToUnregister.emplace_back(surface.dep2, surface.shape_fill_token);
-                        }
+                        if (surface.border_bg_token != 0) borderBgToUnregister.emplace_back(surface.dep2, surface.border_bg_token);
+                        if (surface.border_brush_token != 0) borderBrushToUnregister.emplace_back(surface.dep2, surface.border_brush_token);
+                        if (surface.shape_fill_token != 0) shapeFillToUnregister.emplace_back(surface.dep2, surface.shape_fill_token);
+                        if (surface.shape_stroke_token != 0) shapeStrokeToUnregister.emplace_back(surface.dep2, surface.shape_stroke_token);
                     }
                 }
                 it = taskbars_.erase(it);
@@ -982,10 +1056,12 @@ void TaskbarTapSite::HandleElementRemoved(InstanceHandle handle) noexcept {
                 tb.saved_fill_original = false;
                 tb.original_fill_brush.Reset();
             }
-            if (tb.bg_stroke_handle == handle) {
-                tb.bg_stroke_handle = 0;
-                tb.bg_stroke_ui.Reset();
-                tb.saved_stroke_original = false;
+            for (auto sit = tb.stroke_elements.begin(); sit != tb.stroke_elements.end();) {
+                if (sit->handle == handle) {
+                    sit = tb.stroke_elements.erase(sit);
+                } else {
+                    ++sit;
+                }
             }
             if (tb.system_tray_handle == handle) {
                 tb.system_tray_handle = 0;
@@ -996,12 +1072,10 @@ void TaskbarTapSite::HandleElementRemoved(InstanceHandle handle) noexcept {
             for (auto ait = tb.attention_surfaces.begin(); ait != tb.attention_surfaces.end();) {
                 if (ait->handle == handle) {
                     if (ait->dep2) {
-                        if (ait->border_bg_token != 0) {
-                            borderCallbacksToUnregister.emplace_back(ait->dep2, ait->border_bg_token);
-                        }
-                        if (ait->shape_fill_token != 0) {
-                            shapeCallbacksToUnregister.emplace_back(ait->dep2, ait->shape_fill_token);
-                        }
+                        if (ait->border_bg_token != 0) borderBgToUnregister.emplace_back(ait->dep2, ait->border_bg_token);
+                        if (ait->border_brush_token != 0) borderBrushToUnregister.emplace_back(ait->dep2, ait->border_brush_token);
+                        if (ait->shape_fill_token != 0) shapeFillToUnregister.emplace_back(ait->dep2, ait->shape_fill_token);
+                        if (ait->shape_stroke_token != 0) shapeStrokeToUnregister.emplace_back(ait->dep2, ait->shape_stroke_token);
                     }
                     ait = tb.attention_surfaces.erase(ait);
                 } else {
@@ -1013,13 +1087,23 @@ void TaskbarTapSite::HandleElementRemoved(InstanceHandle handle) noexcept {
     }
 
     if (borderBgProp) {
-        for (auto& [dep2, token] : borderCallbacksToUnregister) {
+        for (auto& [dep2, token] : borderBgToUnregister) {
             dep2->UnregisterPropertyChangedCallback(borderBgProp.Get(), token);
         }
     }
+    if (borderBrushProp) {
+        for (auto& [dep2, token] : borderBrushToUnregister) {
+            dep2->UnregisterPropertyChangedCallback(borderBrushProp.Get(), token);
+        }
+    }
     if (shapeFillProp) {
-        for (auto& [dep2, token] : shapeCallbacksToUnregister) {
+        for (auto& [dep2, token] : shapeFillToUnregister) {
             dep2->UnregisterPropertyChangedCallback(shapeFillProp.Get(), token);
+        }
+    }
+    if (shapeStrokeProp) {
+        for (auto& [dep2, token] : shapeStrokeToUnregister) {
+            dep2->UnregisterPropertyChangedCallback(shapeStrokeProp.Get(), token);
         }
     }
 }
@@ -1099,8 +1183,8 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
         if (!tb.bg_fill_ui && name == L"BackgroundFill") {
             node->QueryInterface(IID_IUIElement, tb.bg_fill_ui.PutVoid());
             node->QueryInterface(IID_IShape, tb.bg_fill_shape.PutVoid());
-        } else if (!tb.bg_stroke_ui && name == L"BackgroundStroke") {
-            node->QueryInterface(IID_IUIElement, tb.bg_stroke_ui.PutVoid());
+        } else if (IsStrokeElementName(name.c_str())) {
+            TrackStrokeElement(tb, node.Get(), 0);
         } else if (IsAttentionSurfaceName(name.c_str())) {
             TrackAttentionSurface(tb, node.Get(), 0);
         } else if (name.find(L"Language") != std::wstring::npos ||
@@ -1139,6 +1223,29 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
     }
 }
 
+void TaskbarTapSite::TrackStrokeElement(TrackedTaskbar& tb, IInspectable* elem, InstanceHandle handle) noexcept {
+    if (!elem) return;
+    ComPtr<IUIElement> ui;
+    if (FAILED(elem->QueryInterface(IID_IUIElement, ui.PutVoid())) || !ui) return;
+
+    void* id = GetComIdentity(elem);
+    for (auto& existing : tb.stroke_elements) {
+        if (existing.identity == id) {
+            if (existing.handle == 0 && handle != 0) {
+                existing.handle = handle;
+            }
+            return;
+        }
+    }
+
+    TrackedStrokeElement item;
+    item.handle = handle;
+    item.identity = id;
+    item.ui = ui;
+    ui->get_Opacity(&item.original_opacity);
+    tb.stroke_elements.push_back(std::move(item));
+}
+
 void TaskbarTapSite::TrackAttentionSurface(TrackedTaskbar& tb, IInspectable* elem, InstanceHandle handle) noexcept {
     if (!elem) return;
 
@@ -1161,14 +1268,11 @@ void TaskbarTapSite::TrackAttentionSurface(TrackedTaskbar& tb, IInspectable* ele
             if (existing.handle == 0 && handle != 0) {
                 existing.handle = handle;
             }
-            if (shape) SuppressAttentionShapeIfRed(shape.Get(), trans.Get());
-            if (border) SuppressAttentionBorderIfRed(border.Get(), trans.Get());
+            if (shape) SuppressAttentionShapeIfRed(shape.Get(), trans.Get(), existing.suppressed_attention);
+            if (border) SuppressAttentionBorderIfRed(border.Get(), trans.Get(), existing.suppressed_attention);
             return;
         }
     }
-
-    if (shape) SuppressAttentionShapeIfRed(shape.Get(), trans.Get());
-    if (border) SuppressAttentionBorderIfRed(border.Get(), trans.Get());
 
     TrackedAttentionSurface item;
     item.handle = handle;
@@ -1176,22 +1280,38 @@ void TaskbarTapSite::TrackAttentionSurface(TrackedTaskbar& tb, IInspectable* ele
     item.shape = shape;
     item.border = border;
 
+    if (shape) SuppressAttentionShapeIfRed(shape.Get(), trans.Get(), item.suppressed_attention);
+    if (border) SuppressAttentionBorderIfRed(border.Get(), trans.Get(), item.suppressed_attention);
+
     if (SUCCEEDED(elem->QueryInterface(IID_IDependencyObject2, item.dep2.PutVoid())) && item.dep2) {
-        ComPtr<IDependencyPropertyChangedCallback> cb;
-        cb.Attach(new (std::nothrow) AttentionSurfaceChangedCallback(trans));
-        if (cb) {
-            if (shape) {
-                auto fillProp = GetShapeFillProperty();
+        if (shape) {
+            auto fillProp = GetShapeFillProperty();
+            auto strokeProp = GetShapeStrokeProperty();
+            ComPtr<IDependencyPropertyChangedCallback> cb;
+            cb.Attach(new (std::nothrow) AttentionSurfaceChangedCallback(trans, fillProp, strokeProp, item.suppressed_attention));
+            if (cb) {
                 int64_t token = 0;
                 if (fillProp && SUCCEEDED(item.dep2->RegisterPropertyChangedCallback(fillProp.Get(), cb.Get(), &token))) {
                     item.shape_fill_token = token;
                 }
+                token = 0;
+                if (strokeProp && SUCCEEDED(item.dep2->RegisterPropertyChangedCallback(strokeProp.Get(), cb.Get(), &token))) {
+                    item.shape_stroke_token = token;
+                }
             }
-            if (border) {
-                auto bgProp = GetBorderBackgroundProperty();
+        } else if (border) {
+            auto bgProp = GetBorderBackgroundProperty();
+            auto bbProp = GetBorderBorderBrushProperty();
+            ComPtr<IDependencyPropertyChangedCallback> cb;
+            cb.Attach(new (std::nothrow) AttentionSurfaceChangedCallback(trans, bgProp, bbProp, item.suppressed_attention));
+            if (cb) {
                 int64_t token = 0;
                 if (bgProp && SUCCEEDED(item.dep2->RegisterPropertyChangedCallback(bgProp.Get(), cb.Get(), &token))) {
                     item.border_bg_token = token;
+                }
+                token = 0;
+                if (bbProp && SUCCEEDED(item.dep2->RegisterPropertyChangedCallback(bbProp.Get(), cb.Get(), &token))) {
+                    item.border_brush_token = token;
                 }
             }
         }
@@ -1202,16 +1322,26 @@ void TaskbarTapSite::TrackAttentionSurface(TrackedTaskbar& tb, IInspectable* ele
 
 void TaskbarTapSite::UnregisterAttentionSurfaces(TrackedTaskbar& tb) noexcept {
     auto borderBgProp = GetBorderBackgroundProperty();
+    auto borderBrushProp = GetBorderBorderBrushProperty();
     auto shapeFillProp = GetShapeFillProperty();
+    auto shapeStrokeProp = GetShapeStrokeProperty();
     for (auto& surface : tb.attention_surfaces) {
         if (surface.dep2) {
             if (borderBgProp && surface.border_bg_token != 0) {
                 surface.dep2->UnregisterPropertyChangedCallback(borderBgProp.Get(), surface.border_bg_token);
                 surface.border_bg_token = 0;
             }
+            if (borderBrushProp && surface.border_brush_token != 0) {
+                surface.dep2->UnregisterPropertyChangedCallback(borderBrushProp.Get(), surface.border_brush_token);
+                surface.border_brush_token = 0;
+            }
             if (shapeFillProp && surface.shape_fill_token != 0) {
                 surface.dep2->UnregisterPropertyChangedCallback(shapeFillProp.Get(), surface.shape_fill_token);
                 surface.shape_fill_token = 0;
+            }
+            if (shapeStrokeProp && surface.shape_stroke_token != 0) {
+                surface.dep2->UnregisterPropertyChangedCallback(shapeStrokeProp.Get(), surface.shape_stroke_token);
+                surface.shape_stroke_token = 0;
             }
         }
     }
@@ -1407,10 +1537,6 @@ void TaskbarTapSite::CaptureOriginalsIfMissing(TrackedTaskbar& tb) noexcept {
         }
         tb.saved_fill_original = true;
     }
-    if (!tb.saved_stroke_original && tb.bg_stroke_ui) {
-        tb.bg_stroke_ui->get_Opacity(&tb.original_stroke_opacity);
-        tb.saved_stroke_original = true;
-    }
     if (!tb.saved_frame_theme_original && tb.frame_fe2) {
         tb.frame_fe2->get_RequestedTheme(&tb.original_frame_theme);
         tb.saved_frame_theme_original = true;
@@ -1493,6 +1619,32 @@ ComPtr<IInspectable> TaskbarTapSite::GetBorderBackgroundProperty() noexcept {
     return border_bg_property_;
 }
 
+ComPtr<IInspectable> TaskbarTapSite::GetBorderBorderBrushProperty() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (border_brush_property_) return border_brush_property_;
+    }
+
+    static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Controls.Border";
+    HSTRING hstr = nullptr;
+    if (FAILED(WindowsCreateString(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hstr))) {
+        return {};
+    }
+    ComPtr<IBorderStatics> statics;
+    HRESULT hr = RoGetActivationFactory(hstr, IID_IBorderStatics, statics.PutVoid());
+    WindowsDeleteString(hstr);
+    if (FAILED(hr) || !statics) return {};
+
+    ComPtr<IInspectable> prop;
+    if (FAILED(statics->get_BorderBrushProperty(prop.Put())) || !prop) return {};
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!border_brush_property_) {
+        border_brush_property_ = prop;
+    }
+    return border_brush_property_;
+}
+
 ComPtr<IInspectable> TaskbarTapSite::GetShapeFillProperty() noexcept {
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1517,6 +1669,32 @@ ComPtr<IInspectable> TaskbarTapSite::GetShapeFillProperty() noexcept {
         shape_fill_property_ = prop;
     }
     return shape_fill_property_;
+}
+
+ComPtr<IInspectable> TaskbarTapSite::GetShapeStrokeProperty() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (shape_stroke_property_) return shape_stroke_property_;
+    }
+
+    static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Shapes.Shape";
+    HSTRING hstr = nullptr;
+    if (FAILED(WindowsCreateString(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hstr))) {
+        return {};
+    }
+    ComPtr<IShapeStatics> statics;
+    HRESULT hr = RoGetActivationFactory(hstr, IID_IShapeStatics, statics.PutVoid());
+    WindowsDeleteString(hstr);
+    if (FAILED(hr) || !statics) return {};
+
+    ComPtr<IInspectable> prop;
+    if (FAILED(statics->get_StrokeProperty(prop.Put())) || !prop) return {};
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!shape_stroke_property_) {
+        shape_stroke_property_ = prop;
+    }
+    return shape_stroke_property_;
 }
 
 void* TaskbarTapSite::GetComIdentity(IUnknown* unk) noexcept {

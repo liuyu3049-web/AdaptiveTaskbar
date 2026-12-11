@@ -246,7 +246,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
 
         foreach (var state in _monitorStates.Values)
         {
-            state.Transition = new ColorTransitionController(config.TransitionDurationMs, config.ColorChangeMinDistance);
+            state.Transition = new ColorTransitionController(config.TransitionDurationMs, EffectiveMinDistance(config));
             state.LastSentFrame = null;
         }
 
@@ -325,7 +325,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
             activeHwnds.Add(snapshot.TaskbarHwnd);
             if (!_monitorStates.TryGetValue(snapshot.TaskbarHwnd, out var state))
             {
-                state = new MonitorRuntimeState(_config.TransitionDurationMs, _config.ColorChangeMinDistance);
+                state = new MonitorRuntimeState(_config.TransitionDurationMs, EffectiveMinDistance(_config));
                 _monitorStates[snapshot.TaskbarHwnd] = state;
             }
 
@@ -371,8 +371,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
                 var strip = DominantColorExtractor.ComputeSamplingStrip(
                     snapshot.MonitorBounds,
                     snapshot.TaskbarBounds,
-                    snapshot.Edge,
-                    _config.BottomTaskbarSamplingMode);
+                    snapshot.Edge);
                 var sampled = _sampler.SampleStrip(strip, eval.OccludingRects);
                 if (sampled.HasValue)
                 {
@@ -438,8 +437,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
                 var strip = DominantColorExtractor.ComputeSamplingStrip(
                     snapshot.MonitorBounds,
                     snapshot.TaskbarBounds,
-                    snapshot.Edge,
-                    _config.BottomTaskbarSamplingMode);
+                    snapshot.Edge);
                 var sampled = _sampler.SampleStrip(strip, eval.OccludingRects);
                 if (sampled.HasValue)
                 {
@@ -544,6 +542,9 @@ internal sealed class TaskbarOrchestrator : IDisposable
             _animationTimer.Stop();
         }
     }
+
+    private static double EffectiveMinDistance(AppConfig config)
+        => Math.Clamp(config.ColorChangeMinDistance, 0.5, 2.0);
 
     private void SendIfChanged(MonitorRuntimeState state, TapCommandFrame frame, bool forcePush)
     {

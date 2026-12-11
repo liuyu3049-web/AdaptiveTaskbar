@@ -43,6 +43,13 @@ struct TrackedImeContainer {
     xaml_abi::ElementTheme original_theme = xaml_abi::ElementTheme::Default;
 };
 
+struct TrackedStrokeElement {
+    xaml_abi::InstanceHandle handle = 0;
+    void* identity = nullptr;
+    xaml_abi::ComPtr<xaml_abi::IUIElement> ui;
+    double original_opacity = 1.0;
+};
+
 struct TrackedAttentionSurface {
     xaml_abi::InstanceHandle handle = 0;
     void* identity = nullptr;
@@ -50,14 +57,16 @@ struct TrackedAttentionSurface {
     xaml_abi::ComPtr<xaml_abi::IShape> shape;
     xaml_abi::ComPtr<xaml_abi::IDependencyObject2> dep2;
     int64_t border_bg_token = 0;
+    int64_t border_brush_token = 0;
     int64_t shape_fill_token = 0;
+    int64_t shape_stroke_token = 0;
+    bool suppressed_attention = false;
 };
 
 struct TrackedTaskbar {
     HWND taskbar_hwnd = nullptr;
     xaml_abi::InstanceHandle frame_handle = 0;
     xaml_abi::InstanceHandle bg_fill_handle = 0;
-    xaml_abi::InstanceHandle bg_stroke_handle = 0;
     xaml_abi::InstanceHandle system_tray_handle = 0;
 
     xaml_abi::ComPtr<IInspectable> taskbar_frame;
@@ -67,26 +76,24 @@ struct TrackedTaskbar {
     xaml_abi::ComPtr<xaml_abi::IFrameworkElement2> system_tray_fe2;
     xaml_abi::ComPtr<xaml_abi::IUIElement> bg_fill_ui;
     xaml_abi::ComPtr<xaml_abi::IShape> bg_fill_shape;
-    xaml_abi::ComPtr<xaml_abi::IUIElement> bg_stroke_ui;
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrush> reusable_solid_brush;
     xaml_abi::ComPtr<xaml_abi::IBrush> reusable_solid_brush_iface;
     xaml_abi::ComPtr<xaml_abi::IBrush> white_text_brush;
     xaml_abi::ComPtr<xaml_abi::IBrush> black_text_brush;
     xaml_abi::ComPtr<xaml_abi::IBrush> transparent_brush;
 
+    std::vector<TrackedStrokeElement> stroke_elements;
     std::vector<TrackedImeTextBlock> ime_text_blocks;
     std::vector<TrackedImeControl> ime_controls;
     std::vector<TrackedImeContainer> ime_containers;
     std::vector<TrackedAttentionSurface> attention_surfaces;
 
     bool saved_fill_original = false;
-    bool saved_stroke_original = false;
     bool saved_frame_theme_original = false;
     bool saved_tray_theme_original = false;
 
     xaml_abi::ComPtr<xaml_abi::IBrush> original_fill_brush;
     double original_fill_opacity = 1.0;
-    double original_stroke_opacity = 1.0;
     xaml_abi::ElementTheme original_frame_theme = xaml_abi::ElementTheme::Default;
     xaml_abi::ElementTheme original_tray_theme = xaml_abi::ElementTheme::Default;
 };
@@ -140,6 +147,7 @@ private:
     void ApplyThemeToImeElements(TrackedTaskbar& tb, xaml_abi::ElementTheme theme) noexcept;
     void RestoreImeElements(TrackedTaskbar& tb) noexcept;
 
+    void TrackStrokeElement(TrackedTaskbar& tb, IInspectable* elem, xaml_abi::InstanceHandle handle) noexcept;
     void TrackAttentionSurface(TrackedTaskbar& tb, IInspectable* elem, xaml_abi::InstanceHandle handle) noexcept;
     void UnregisterAttentionSurfaces(TrackedTaskbar& tb) noexcept;
     xaml_abi::ComPtr<xaml_abi::IBrush> EnsureTransparentBrush(TrackedTaskbar& tb) noexcept;
@@ -148,7 +156,9 @@ private:
     xaml_abi::ComPtr<xaml_abi::IVisualTreeHelperStatics> GetVisualTreeHelper() noexcept;
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrushFactory> GetSolidBrushFactory() noexcept;
     xaml_abi::ComPtr<IInspectable> GetBorderBackgroundProperty() noexcept;
+    xaml_abi::ComPtr<IInspectable> GetBorderBorderBrushProperty() noexcept;
     xaml_abi::ComPtr<IInspectable> GetShapeFillProperty() noexcept;
+    xaml_abi::ComPtr<IInspectable> GetShapeStrokeProperty() noexcept;
 
     static void* GetComIdentity(IUnknown* unk) noexcept;
     static bool IsTaskbarWindowClass(HWND hwnd) noexcept;
@@ -163,7 +173,9 @@ private:
     xaml_abi::ComPtr<xaml_abi::IVisualTreeHelperStatics> vth_statics_;
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrushFactory> solid_brush_factory_;
     xaml_abi::ComPtr<IInspectable> border_bg_property_;
+    xaml_abi::ComPtr<IInspectable> border_brush_property_;
     xaml_abi::ComPtr<IInspectable> shape_fill_property_;
+    xaml_abi::ComPtr<IInspectable> shape_stroke_property_;
 
     std::vector<TrackedXamlSource> tracked_xaml_sources_;
     std::unordered_map<void*, HWND> source_content_to_hwnd_;

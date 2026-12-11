@@ -42,12 +42,6 @@ public enum DesktopTextMode
     System
 }
 
-public enum BottomTaskbarSamplingMode
-{
-    BottomEdge,
-    TopEdge
-}
-
 public enum MonitorEvaluationKind
 {
     Desktop,
