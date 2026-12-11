@@ -202,6 +202,28 @@ struct IDependencyObject : public IInspectable {
     virtual HRESULT STDMETHODCALLTYPE get_Dispatcher(ICoreDispatcher** value) = 0;
 };
 
+// {45883D16-27BF-4BC1-AC26-94C1601F3A49}
+constexpr GUID IID_IDependencyPropertyChangedCallback =
+    {0x45883D16, 0x27BF, 0x4BC1, {0xAC, 0x26, 0x94, 0xC1, 0x60, 0x1F, 0x3A, 0x49}};
+
+struct IDependencyPropertyChangedCallback : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Invoke(IDependencyObject* sender, IInspectable* dp) = 0;
+};
+
+// {29FED85D-3D22-43A1-ADD0-17027C08B212}
+constexpr GUID IID_IDependencyObject2 =
+    {0x29FED85D, 0x3D22, 0x43A1, {0xAD, 0xD0, 0x17, 0x02, 0x7C, 0x08, 0xB2, 0x12}};
+
+struct IDependencyObject2 : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE RegisterPropertyChangedCallback(
+        IInspectable* dp,
+        IDependencyPropertyChangedCallback* callback,
+        int64_t* result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE UnregisterPropertyChangedCallback(
+        IInspectable* dp,
+        int64_t token) = 0;
+};
+
 // {676D0BE9-B65C-41C6-BA40-58CF87F201C1}
 constexpr GUID IID_IUIElement =
     {0x676D0BE9, 0xB65C, 0x41C6, {0xBA, 0x40, 0x58, 0xCF, 0x87, 0xF2, 0x01, 0xC1}};
@@ -275,6 +297,17 @@ constexpr GUID IID_IShape =
 struct IShape : public IInspectable {
     virtual HRESULT STDMETHODCALLTYPE get_Fill(IBrush** value) = 0;
     virtual HRESULT STDMETHODCALLTYPE put_Fill(IBrush* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Stroke(IBrush** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Stroke(IBrush* value) = 0;
+};
+
+// {1D7B4C55-9DF3-48DC-9194-9D306FAA6089}
+constexpr GUID IID_IShapeStatics =
+    {0x1D7B4C55, 0x9DF3, 0x48DC, {0x91, 0x94, 0x9D, 0x30, 0x6F, 0xAA, 0x60, 0x89}};
+
+struct IShapeStatics : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_FillProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_StrokeProperty(IInspectable** value) = 0;
 };
 
 // {9D850850-66F3-48DF-9A8F-824BD5E070AF}
@@ -294,43 +327,27 @@ struct ISolidColorBrushFactory : public IInspectable {
     virtual HRESULT STDMETHODCALLTYPE CreateInstanceWithColor(WinUIColor color, ISolidColorBrush** value) = 0;
 };
 
-enum class AcrylicBackgroundSource : int {
-    HostBackdrop = 0,
-    Backdrop = 1
+// {797C4539-45BD-4633-A044-BFB02EF5170F}
+constexpr GUID IID_IBorder =
+    {0x797C4539, 0x45BD, 0x4633, {0xA0, 0x44, 0xBF, 0xB0, 0x2E, 0xF5, 0x17, 0x0F}};
+
+struct IBorder : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_BorderBrush(IBrush** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_BorderBrush(IBrush* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_BorderThickness(WinUIThickness* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_BorderThickness(WinUIThickness value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Background(IBrush** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Background(IBrush* value) = 0;
 };
 
-// {03E432D9-B35C-4A79-811C-C5652004DA0E}
-constexpr GUID IID_IXamlCompositionBrushBase =
-    {0x03E432D9, 0xB35C, 0x4A79, {0x81, 0x1C, 0xC5, 0x65, 0x20, 0x04, 0xDA, 0x0E}};
+// {B81D1639-E911-4FD7-A4C4-B9C7F008B7FC}
+constexpr GUID IID_IBorderStatics =
+    {0xB81D1639, 0xE911, 0x4FD7, {0xA4, 0xC4, 0xB9, 0xC7, 0xF0, 0x08, 0xB7, 0xFC}};
 
-struct IXamlCompositionBrushBase : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE get_FallbackColor(WinUIColor* value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_FallbackColor(WinUIColor value) = 0;
-};
-
-// {79BBCF4E-CD66-4F1B-A8B6-CD6D2977C18D}
-constexpr GUID IID_IAcrylicBrush =
-    {0x79BBCF4E, 0xCD66, 0x4F1B, {0xA8, 0xB6, 0xCD, 0x6D, 0x29, 0x77, 0xC1, 0x8D}};
-
-struct IAcrylicBrush : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE get_BackgroundSource(AcrylicBackgroundSource* value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_BackgroundSource(AcrylicBackgroundSource value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_TintColor(WinUIColor* value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_TintColor(WinUIColor value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_TintOpacity(double* value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_TintOpacity(double value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_TintTransitionDuration(int64_t* value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_TintTransitionDuration(int64_t value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_AlwaysUseFallback(boolean* value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_AlwaysUseFallback(boolean value) = 0;
-};
-
-// {81A32568-F6CC-4013-8363-928AE23B7A61}
-constexpr GUID IID_IAcrylicBrushFactory =
-    {0x81A32568, 0xF6CC, 0x4013, {0x83, 0x63, 0x92, 0x8A, 0xE2, 0x3B, 0x7A, 0x61}};
-
-struct IAcrylicBrushFactory : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE CreateInstance(IInspectable* baseInterface, IInspectable** innerInterface, IAcrylicBrush** value) = 0;
+struct IBorderStatics : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_BorderBrushProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_BorderThicknessProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_BackgroundProperty(IInspectable** value) = 0;
 };
 
 // {AE2D9271-3B4A-45FC-8468-F7949548F4D5}

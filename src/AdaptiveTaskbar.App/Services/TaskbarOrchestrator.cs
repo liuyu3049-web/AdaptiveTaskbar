@@ -181,7 +181,13 @@ internal sealed class TaskbarOrchestrator : IDisposable
             return;
         }
 
-        if (System.Diagnostics.Process.GetProcessesByName("TranslucentTB").Length > 0)
+        var ttbs = System.Diagnostics.Process.GetProcessesByName("TranslucentTB");
+        bool ttbRunning = ttbs.Length > 0;
+        foreach (var p in ttbs)
+        {
+            p.Dispose();
+        }
+        if (ttbRunning)
         {
             _attachWatchdogTimer.Stop();
             return;
@@ -213,8 +219,17 @@ internal sealed class TaskbarOrchestrator : IDisposable
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "AdaptiveTaskbar");
             Directory.CreateDirectory(dir);
+            string logPath = Path.Combine(dir, "startup.log");
+
+            if (File.Exists(logPath) && new FileInfo(logPath).Length > 64 * 1024)
+            {
+                string[] lines = File.ReadAllLines(logPath);
+                int keep = Math.Min(lines.Length, 150);
+                File.WriteAllLines(logPath, lines[^keep..]);
+            }
+
             File.AppendAllText(
-                Path.Combine(dir, "startup.log"),
+                logPath,
                 $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {line}{Environment.NewLine}");
         }
         catch
@@ -304,8 +319,10 @@ internal sealed class TaskbarOrchestrator : IDisposable
         bool anyActiveAdaptive = false;
         bool anyAnimating = false;
 
+        var activeHwnds = new HashSet<nint>(snapshots.Count);
         foreach (var snapshot in snapshots)
         {
+            activeHwnds.Add(snapshot.TaskbarHwnd);
             if (!_monitorStates.TryGetValue(snapshot.TaskbarHwnd, out var state))
             {
                 state = new MonitorRuntimeState(_config.TransitionDurationMs, _config.ColorChangeMinDistance);
@@ -392,6 +409,14 @@ internal sealed class TaskbarOrchestrator : IDisposable
             }
         }
 
+        if (_monitorStates.Count > activeHwnds.Count)
+        {
+            foreach (nint staleHwnd in _monitorStates.Keys.Where(h => !activeHwnds.Contains(h)).ToList())
+            {
+                _monitorStates.Remove(staleHwnd);
+            }
+        }
+
         _pollTimer.Enabled = anyActiveAdaptive;
         _animationTimer.Enabled = anyAnimating;
     }
@@ -461,30 +486,20 @@ internal sealed class TaskbarOrchestrator : IDisposable
             }
         }
 
-        TaskbarThemeMode desktopTheme = _config.DesktopStyle == TaskbarAppearanceMode.Default
-            ? TaskbarThemeMode.Default
-            : _config.DesktopTextMode switch
-            {
-                DesktopTextMode.Auto => state.LastDesktopWallpaperTheme,
-                DesktopTextMode.White => TaskbarThemeMode.Dark,
-                DesktopTextMode.Black => TaskbarThemeMode.Light,
-                _ => TaskbarThemeMode.Default
-            };
-
-        bool isLightSurface = desktopTheme == TaskbarThemeMode.Light;
-        uint colorArgb = _config.DesktopStyle switch
+        TaskbarThemeMode desktopTheme = _config.DesktopTextMode switch
         {
-            TaskbarAppearanceMode.Acrylic => isLightSurface ? 0xA6F4F7FCu : 0x941E222Bu,
-            TaskbarAppearanceMode.Blur => isLightSurface ? 0x48FFFFFFu : 0x441E2430u,
-            _ => 0x00000000u
+            DesktopTextMode.Auto => state.LastDesktopWallpaperTheme,
+            DesktopTextMode.White => TaskbarThemeMode.Dark,
+            DesktopTextMode.Black => TaskbarThemeMode.Light,
+            _ => TaskbarThemeMode.Default
         };
 
         var frame = new TapCommandFrame(
             TapCommandType.SetTaskbarStyle,
-            _config.DesktopStyle,
+            TaskbarAppearanceMode.Clear,
             desktopTheme,
-            HideBorder: _config.DesktopStyle != TaskbarAppearanceMode.Default,
-            ColorArgb: colorArgb,
+            HideBorder: true,
+            ColorArgb: 0x00000000u,
             TargetHwnd: unchecked((ulong)snapshot.TaskbarHwnd));
 
         SendIfChanged(state, frame, forcePush);

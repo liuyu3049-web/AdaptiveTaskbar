@@ -10,7 +10,6 @@ public sealed class AppConfigTests
     {
         var cfg = AppConfigStore.Load(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json"));
         Assert.True(cfg.Enabled);
-        Assert.Equal(TaskbarAppearanceMode.Clear, cfg.DesktopStyle);
         Assert.Equal(DesktopTextMode.Auto, cfg.DesktopTextMode);
         Assert.Equal(BottomTaskbarSamplingMode.BottomEdge, cfg.BottomTaskbarSamplingMode);
         Assert.Equal(160, cfg.TransitionDurationMs);
@@ -23,20 +22,43 @@ public sealed class AppConfigTests
     }
 
     [Fact]
-    public void SaveAndLoad_RoundTripsExcludedProcessesAndDesktopStyle()
+    public void SaveAndLoad_RoundTripsOptionsAndExcludedProcesses()
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
         try
         {
             var cfg = new AppConfig
             {
-                DesktopStyle = TaskbarAppearanceMode.Acrylic,
+                DesktopTextMode = DesktopTextMode.White,
+                BottomTaskbarSamplingMode = BottomTaskbarSamplingMode.TopEdge,
                 ExcludedProcesses = ["vlc", "notepad"]
             };
             AppConfigStore.Save(path, cfg);
             var loaded = AppConfigStore.Load(path);
-            Assert.Equal(TaskbarAppearanceMode.Acrylic, loaded.DesktopStyle);
+            Assert.Equal(DesktopTextMode.White, loaded.DesktopTextMode);
+            Assert.Equal(BottomTaskbarSamplingMode.TopEdge, loaded.BottomTaskbarSamplingMode);
             Assert.Equal(["vlc", "notepad"], loaded.ExcludedProcesses);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Load_WhenJsonMalformed_FallsBackToDefaults()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
+        try
+        {
+            File.WriteAllText(path, "{ broken json !!!");
+            var loaded = AppConfigStore.Load(path);
+            Assert.True(loaded.Enabled);
+            Assert.Equal(DesktopTextMode.Auto, loaded.DesktopTextMode);
+            Assert.Empty(loaded.ExcludedProcesses);
         }
         finally
         {

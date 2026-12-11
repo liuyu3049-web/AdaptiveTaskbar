@@ -12,10 +12,10 @@ internal sealed class TrayIconController : IDisposable
     private readonly TaskbarOrchestrator _orchestrator;
     private readonly NotifyIcon _notifyIcon;
     private readonly Icon _appIcon;
+    private readonly Font _menuFont;
     private readonly ContextMenuStrip _menu;
 
     private readonly ToolStripMenuItem _enabledItem;
-    private readonly Dictionary<TaskbarAppearanceMode, ToolStripMenuItem> _desktopStyleItems = new();
     private readonly Dictionary<DesktopTextMode, ToolStripMenuItem> _desktopTextItems = new();
     private readonly Dictionary<BottomTaskbarSamplingMode, ToolStripMenuItem> _bottomFusionItems = new();
     private readonly ToolStripMenuItem _excludeRecentItem;
@@ -28,8 +28,9 @@ internal sealed class TrayIconController : IDisposable
         _config = config;
         _orchestrator = orchestrator;
         _appIcon = CreateFluentTrayIcon();
+        _menuFont = new Font("Microsoft YaHei UI", 9.5f);
 
-        _menu = CreateStyledMenu();
+        _menu = CreateStyledMenu(_menuFont);
 
         _enabledItem = CreateMenuItem("启用自适应融合");
         _enabledItem.CheckOnClick = true;
@@ -39,12 +40,6 @@ internal sealed class TrayIconController : IDisposable
             _config.Enabled = _enabledItem.Checked;
             SaveAndApply();
         };
-
-        var desktopStyleMenu = CreateMenuItem("桌面样式");
-        StyleSubMenu(desktopStyleMenu);
-        AddDesktopStyleOption(desktopStyleMenu, "完全透明 (Clear)", TaskbarAppearanceMode.Clear);
-        AddDesktopStyleOption(desktopStyleMenu, "亚克力磨砂 (Acrylic)", TaskbarAppearanceMode.Acrylic);
-        AddDesktopStyleOption(desktopStyleMenu, "系统默认 (Default)", TaskbarAppearanceMode.Default);
 
         var desktopTextMenu = CreateMenuItem("桌面文字颜色");
         StyleSubMenu(desktopTextMenu);
@@ -96,7 +91,6 @@ internal sealed class TrayIconController : IDisposable
         exitItem.Click += (_, _) => Application.Exit();
 
         _menu.Items.Add(_enabledItem);
-        _menu.Items.Add(desktopStyleMenu);
         _menu.Items.Add(desktopTextMenu);
         _menu.Items.Add(bottomFusionMenu);
         _menu.Items.Add(excludeMenu);
@@ -128,14 +122,14 @@ internal sealed class TrayIconController : IDisposable
         _notifyIcon.ShowBalloonTip(3500, title, text, icon);
     }
 
-    private static ContextMenuStrip CreateStyledMenu()
+    private static ContextMenuStrip CreateStyledMenu(Font menuFont)
     {
         bool dark = FluentThemeHelper.IsDarkMode();
         var menu = new ContextMenuStrip
         {
             ShowImageMargin = false,
             ShowCheckMargin = true,
-            Font = new Font("Microsoft YaHei UI", 9.5f),
+            Font = menuFont,
             Padding = new Padding(0, 6, 0, 6),
             Renderer = new ModernMenuRenderer(dark)
         };
@@ -173,23 +167,6 @@ internal sealed class TrayIconController : IDisposable
     {
         bool dark = FluentThemeHelper.IsDarkMode();
         _menu.Renderer = new ModernMenuRenderer(dark);
-    }
-
-    private void AddDesktopStyleOption(ToolStripMenuItem parent, string label, TaskbarAppearanceMode mode)
-    {
-        var item = CreateMenuItem(label);
-        item.Checked = _config.DesktopStyle == mode;
-        item.Click += (_, _) =>
-        {
-            _config.DesktopStyle = mode;
-            foreach (var kv in _desktopStyleItems)
-            {
-                kv.Value.Checked = kv.Key == mode;
-            }
-            SaveAndApply();
-        };
-        _desktopStyleItems[mode] = item;
-        parent.DropDownItems.Add(item);
     }
 
     private void AddDesktopTextOption(ToolStripMenuItem parent, string label, DesktopTextMode mode)
@@ -259,7 +236,7 @@ internal sealed class TrayIconController : IDisposable
         else
         {
             _config.ExcludedProcesses.Add(proc);
-            ShowBalloon("排除列表已更新", $"已排除 {proc}（最大化时保持桌面样式）。", ToolTipIcon.Info);
+            ShowBalloon("排除列表已更新", $"已排除 {proc}（最大化时保持桌面透明）。", ToolTipIcon.Info);
         }
 
         SaveAndApply();
@@ -356,6 +333,7 @@ internal sealed class TrayIconController : IDisposable
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _menu.Dispose();
+        _menuFont.Dispose();
         _appIcon.Dispose();
     }
 }

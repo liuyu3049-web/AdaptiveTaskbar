@@ -38,7 +38,12 @@ internal static class Program
             try { orchestrator.RestoreAll(); } catch { /* ignore */ }
         };
 
-        bool translucentTbRunning = Process.GetProcessesByName("TranslucentTB").Length > 0;
+        var ttbProcesses = Process.GetProcessesByName("TranslucentTB");
+        bool translucentTbRunning = ttbProcesses.Length > 0;
+        foreach (var p in ttbProcesses)
+        {
+            p.Dispose();
+        }
         var injectResult = orchestrator.Start();
 
         if (translucentTbRunning && !injectResult.Success)

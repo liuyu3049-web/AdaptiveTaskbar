@@ -48,7 +48,7 @@ public static class TapProtocol
     public static bool TryDecode(ReadOnlySpan<byte> source, out TapCommandFrame frame)
     {
         frame = default;
-        if (source.Length < FrameSize)
+        if (source.Length != FrameSize)
         {
             return false;
         }

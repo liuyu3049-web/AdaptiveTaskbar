@@ -442,6 +442,8 @@ internal sealed class ExclusionManagerForm : Form
     private readonly FluentRoundedTextBox _searchInput;
     private readonly FluentAppCardList _cardList;
     private readonly Label _footerLabel;
+    private readonly Font _bodyFont;
+    private readonly Font _titleFont;
     private readonly List<AppRowItem> _allItems = [];
 
     private static readonly HashSet<string> SystemShellProcesses = new(StringComparer.OrdinalIgnoreCase)
@@ -487,7 +489,9 @@ internal sealed class ExclusionManagerForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = bg;
         ForeColor = fg;
-        Font = new Font("Microsoft YaHei UI", 9.5f);
+        _bodyFont = new Font("Microsoft YaHei UI", 9.5f);
+        _titleFont = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+        Font = _bodyFont;
 
         var root = new TableLayoutPanel
         {
@@ -514,14 +518,14 @@ internal sealed class ExclusionManagerForm : Form
         var titleLbl = new Label
         {
             Text = "应用排除管理",
-            Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold),
+            Font = _titleFont,
             ForeColor = fg,
             AutoSize = true,
             Margin = new Padding(0, 0, 0, 4)
         };
         var subLbl = new Label
         {
-            Text = "开启开关后，该应用最大化时任务栏保持桌面样式，不参与自适应变色。",
+            Text = "开启开关后，该应用最大化时任务栏保持透明，不参与自适应变色。",
             ForeColor = mutedFg,
             AutoSize = true,
             MaximumSize = new Size(500, 0),
@@ -844,6 +848,8 @@ internal sealed class ExclusionManagerForm : Form
         if (disposing)
         {
             DisposeItemIcons();
+            _titleFont.Dispose();
+            _bodyFont.Dispose();
         }
         base.Dispose(disposing);
     }

@@ -19,8 +19,6 @@ enum class TaskbarAppearanceMode : uint8_t {
     Default = 0,
     Clear = 1,
     Solid = 2,
-    Acrylic = 3,
-    Blur = 4,
 };
 
 enum class TaskbarThemeMode : uint8_t {
@@ -60,7 +58,7 @@ inline bool ValidateFrame(const TapCommandFrame& frame) noexcept {
     if (frame.command_type < 1 || frame.command_type > 3) {
         return false;
     }
-    if (frame.appearance > 4 || frame.theme > 2) {
+    if (frame.appearance > 2 || frame.theme > 2) {
         return false;
     }
     return true;

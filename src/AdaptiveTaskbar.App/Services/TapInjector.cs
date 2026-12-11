@@ -9,6 +9,7 @@ internal sealed record TapInjectionResult(bool Success, int HResult, string Mess
 internal sealed class TapInjector
 {
     public static readonly Guid ClsidTaskbarTapSite = new("A8D4F192-7C3E-4B85-9E12-6F0B4C8D2A11");
+    private NativeMethods.InitializeXamlDiagnosticsExDelegate? _cachedInitFn;
 
     public TapInjectionResult InjectIntoExplorer(string tapDllPath)
     {
@@ -29,20 +30,25 @@ internal sealed class TapInjector
             return new TapInjectionResult(false, unchecked((int)0x80004005), "无法获取 explorer.exe 进程 ID。");
         }
 
-        nint xamlMod = NativeMethods.LoadLibrary("Windows.UI.Xaml.dll");
-        if (xamlMod == 0)
+        var initFn = _cachedInitFn;
+        if (initFn is null)
         {
-            int err = Marshal.GetLastWin32Error();
-            return new TapInjectionResult(false, err, $"无法加载 Windows.UI.Xaml.dll (Win32={err})。");
-        }
+            nint xamlMod = NativeMethods.LoadLibrary("Windows.UI.Xaml.dll");
+            if (xamlMod == 0)
+            {
+                int err = Marshal.GetLastWin32Error();
+                return new TapInjectionResult(false, err, $"无法加载 Windows.UI.Xaml.dll (Win32={err})。");
+            }
 
-        nint proc = NativeMethods.GetProcAddress(xamlMod, "InitializeXamlDiagnosticsEx");
-        if (proc == 0)
-        {
-            return new TapInjectionResult(false, unchecked((int)0x8007007F), "Windows.UI.Xaml.dll 中未找到 InitializeXamlDiagnosticsEx。");
-        }
+            nint proc = NativeMethods.GetProcAddress(xamlMod, "InitializeXamlDiagnosticsEx");
+            if (proc == 0)
+            {
+                return new TapInjectionResult(false, unchecked((int)0x8007007F), "Windows.UI.Xaml.dll 中未找到 InitializeXamlDiagnosticsEx。");
+            }
 
-        var initFn = Marshal.GetDelegateForFunctionPointer<NativeMethods.InitializeXamlDiagnosticsExDelegate>(proc);
+            initFn = Marshal.GetDelegateForFunctionPointer<NativeMethods.InitializeXamlDiagnosticsExDelegate>(proc);
+            _cachedInitFn = initFn;
+        }
         string loadPath = PrepareShadowCopy(Path.GetFullPath(tapDllPath));
 
         int hr = initFn(

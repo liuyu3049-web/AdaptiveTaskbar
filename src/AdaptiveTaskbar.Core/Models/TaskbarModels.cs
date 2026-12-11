@@ -24,9 +24,7 @@ public enum TaskbarAppearanceMode : byte
 {
     Default = 0,
     Clear = 1,
-    Solid = 2,
-    Acrylic = 3,
-    Blur = 4
+    Solid = 2
 }
 
 public enum TaskbarThemeMode : byte

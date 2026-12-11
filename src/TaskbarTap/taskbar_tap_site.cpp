@@ -15,8 +15,6 @@ enum AccentState : int {
     ACCENT_DISABLED = 0,
     ACCENT_ENABLE_GRADIENT = 1,
     ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
-    ACCENT_ENABLE_BLURBEHIND = 3,
-    ACCENT_ENABLE_ACRYLICBLURBEHIND = 4,
 };
 
 struct AccentPolicy {
@@ -68,8 +66,107 @@ bool Contains(const wchar_t* str, const wchar_t* needle) noexcept {
     return std::wcsstr(str, needle) != nullptr;
 }
 
-// Agile WinRT callback that owns a reference to TaskbarTapSite via RAII so refcounts
-// can never leak even if CoreDispatcher drops queued callbacks during teardown.
+bool IsAttentionRedBrush(IBrush* brush) noexcept {
+    if (!brush) return false;
+    ComPtr<ISolidColorBrush> solid;
+    if (FAILED(brush->QueryInterface(IID_ISolidColorBrush, solid.PutVoid())) || !solid) {
+        return false;
+    }
+    WinUIColor c{};
+    if (FAILED(solid->get_Color(&c))) {
+        return false;
+    }
+    // Windows 11 RequestingAttention uses reddish/maroon CriticalBackground tint (R notably > G and B),
+    // whereas normal/hover/active button backplates are neutral grayscale/white (R ~= G ~= B).
+    return c.A > 0 &&
+           static_cast<int>(c.R) > static_cast<int>(c.G) + 15 &&
+           static_cast<int>(c.R) > static_cast<int>(c.B) + 15;
+}
+
+bool IsAttentionSurfaceName(const wchar_t* name) noexcept {
+    if (!name) return false;
+    return std::wcscmp(name, L"BackgroundElement") == 0 ||
+           std::wcscmp(name, L"BackgroundRect") == 0 ||
+           std::wcscmp(name, L"BackgroundBorder") == 0;
+}
+
+void SuppressAttentionBorderIfRed(IBorder* border, IBrush* transparentBrush) noexcept {
+    if (!border || !transparentBrush) return;
+
+    ComPtr<IBrush> bg;
+    if (SUCCEEDED(border->get_Background(bg.Put())) && IsAttentionRedBrush(bg.Get())) {
+        border->put_Background(transparentBrush);
+    }
+
+    ComPtr<IBrush> bb;
+    if (SUCCEEDED(border->get_BorderBrush(bb.Put())) && IsAttentionRedBrush(bb.Get())) {
+        border->put_BorderBrush(transparentBrush);
+    }
+}
+
+void SuppressAttentionShapeIfRed(IShape* shape, IBrush* transparentBrush) noexcept {
+    if (!shape || !transparentBrush) return;
+
+    ComPtr<IBrush> fill;
+    if (SUCCEEDED(shape->get_Fill(fill.Put())) && IsAttentionRedBrush(fill.Get())) {
+        shape->put_Fill(transparentBrush);
+    }
+
+    ComPtr<IBrush> stroke;
+    if (SUCCEEDED(shape->get_Stroke(stroke.Put())) && IsAttentionRedBrush(stroke.Get())) {
+        shape->put_Stroke(transparentBrush);
+    }
+}
+
+class AttentionSurfaceChangedCallback final : public IDependencyPropertyChangedCallback {
+public:
+    explicit AttentionSurfaceChangedCallback(ComPtr<IBrush> transparentBrush) noexcept
+        : transparent_brush_(std::move(transparentBrush)) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
+        if (!ppvObject) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDependencyPropertyChangedCallback || riid == IID_IAgileObject) {
+            *ppvObject = static_cast<IDependencyPropertyChangedCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppvObject = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(++ref_count_);
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG c = static_cast<ULONG>(--ref_count_);
+        if (c == 0) delete this;
+        return c;
+    }
+
+    HRESULT STDMETHODCALLTYPE Invoke(IDependencyObject* sender, IInspectable* /*dp*/) override {
+        try {
+            if (!sender || !transparent_brush_) return S_OK;
+            ComPtr<IShape> shape;
+            if (SUCCEEDED(sender->QueryInterface(IID_IShape, shape.PutVoid())) && shape) {
+                SuppressAttentionShapeIfRed(shape.Get(), transparent_brush_.Get());
+                return S_OK;
+            }
+            ComPtr<IBorder> border;
+            if (SUCCEEDED(sender->QueryInterface(IID_IBorder, border.PutVoid())) && border) {
+                SuppressAttentionBorderIfRed(border.Get(), transparent_brush_.Get());
+            }
+        } catch (...) {
+        }
+        return S_OK;
+    }
+
+private:
+    std::atomic<long> ref_count_{1};
+    ComPtr<IBrush> transparent_brush_;
+};
+
+// Agile WinRT callback owning TaskbarTapSite via RAII so refcounts never leak on teardown.
 class LambdaDispatchedHandler final : public IDispatchedHandler {
 public:
     LambdaDispatchedHandler(TaskbarTapSite* owner, std::function<void()> fn) noexcept
@@ -195,7 +292,6 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::SetSite(IUnknown* pUnkSite) {
         if (!pUnkSite) {
             StopPipeClient();
 
-            // Extract COM references under lock, then call Unadvise outside lock to avoid deadlock
             ComPtr<IVisualTreeService> vts;
             std::vector<std::pair<HWND, ComPtr<ICoreDispatcher>>> toRestore;
             {
@@ -210,7 +306,6 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::SetSite(IUnknown* pUnkSite) {
                 vts->UnadviseVisualTreeChange(this);
             }
 
-            // Dispatch restore onto each taskbar's owning UI thread (never off-thread)
             for (auto& [hwnd, dispatcher] : toRestore) {
                 if (!dispatcher) continue;
                 boolean hasAccess = FALSE;
@@ -296,14 +391,14 @@ HRESULT STDMETHODCALLTYPE TaskbarTapSite::OnVisualTreeChange(
                     HandleDesktopWindowXamlSourceAdded(element.Handle);
                 } else if (EndsWith(element.Type, L"TaskbarFrame")) {
                     HandleTaskbarFrameAdded(element.Handle);
-                } else if (Contains(element.Type, L"SystemTrayFrame")) {
-                    HandleLazyChildAdded(element.Handle, element.Name, true);
-                } else if (Contains(element.Type, L"AdaptiveTextBlock")) {
+                } else if (Contains(element.Type, L"SystemTrayFrame") ||
+                           Contains(element.Type, L"AdaptiveTextBlock")) {
                     HandleLazyChildAdded(element.Handle, element.Name, true);
                 }
             }
             if (element.Name && (std::wcscmp(element.Name, L"BackgroundFill") == 0 ||
                                  std::wcscmp(element.Name, L"BackgroundStroke") == 0 ||
+                                 IsAttentionSurfaceName(element.Name) ||
                                  Contains(element.Name, L"Language") ||
                                  Contains(element.Name, L"Input"))) {
                 HandleLazyChildAdded(element.Handle, element.Name, false);
@@ -421,7 +516,6 @@ void TaskbarTapSite::PipeClientLoop() noexcept {
             }
         }
 
-        // Auto-restore taskbar if C# controller disconnected or exited unexpectedly
         TapCommandFrame restore{};
         restore.magic = kTapProtocolMagic;
         restore.version = kTapProtocolVersion;
@@ -487,7 +581,6 @@ void TaskbarTapSite::ApplyCommandToHwndOnUiThread(HWND hwnd, const TapCommandFra
             snapshot = it->second;
         }
 
-        // Execute all XAML COM operations outside mutex_ to prevent reentrant deadlock
         ApplyStyleToTaskbar(snapshot, frame);
 
         {
@@ -512,12 +605,21 @@ void TaskbarTapSite::RestoreHwndOnUiThread(HWND hwnd) noexcept {
         }
 
         RestoreSingleTaskbar(snapshot);
+
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = taskbars_.find(hwnd);
+            if (it != taskbars_.end() && it->second.frame_handle == snapshot.frame_handle) {
+                it->second = std::move(snapshot);
+            }
+        }
     } catch (...) {
     }
 }
 
 void TaskbarTapSite::RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept {
     try {
+        UnregisterAttentionSurfaces(tb);
         if (tb.bg_fill_shape && tb.saved_fill_original && tb.original_fill_brush) {
             tb.bg_fill_shape->put_Fill(tb.original_fill_brush.Get());
         }
@@ -543,7 +645,7 @@ void TaskbarTapSite::RestoreSingleTaskbar(TrackedTaskbar& tb) noexcept {
 
 void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFrame& frame) noexcept {
     try {
-        if (!tb.bg_fill_ui || !tb.bg_stroke_ui || !tb.system_tray_fe2 || tb.ime_text_blocks.empty()) {
+        if (!tb.bg_fill_ui || !tb.bg_stroke_ui || !tb.system_tray_fe2 || tb.ime_text_blocks.empty() || tb.attention_surfaces.empty()) {
             PopulateTaskbarChildren(tb);
         }
         CaptureOriginalsIfMissing(tb);
@@ -564,6 +666,19 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
             tb.system_tray_fe2->put_RequestedTheme(theme);
         }
         ApplyThemeToImeElements(tb, theme);
+
+        // Strip any active dark-maroon RequestingAttention blocks while preserving the red underline indicator
+        auto transBrush = EnsureTransparentBrush(tb);
+        if (transBrush) {
+            for (auto& surface : tb.attention_surfaces) {
+                if (surface.shape) {
+                    SuppressAttentionShapeIfRed(surface.shape.Get(), transBrush.Get());
+                }
+                if (surface.border) {
+                    SuppressAttentionBorderIfRed(surface.border.Get(), transBrush.Get());
+                }
+            }
+        }
 
         if (tb.bg_stroke_ui) {
             tb.bg_stroke_ui->put_Opacity(hideBorder ? 0.0 : tb.original_stroke_opacity);
@@ -602,23 +717,8 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
             if (tb.taskbar_hwnd) {
                 ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Solid, frame.color_argb);
             }
-        } else if (mode == TaskbarAppearanceMode::Acrylic || mode == TaskbarAppearanceMode::Blur) {
-            // Use Windows 11's own always-active composition acrylic brush (original_fill_brush)
-            // at translucent opacity. Windows.UI.Xaml.Media.AcrylicBrush collapses to opaque
-            // FallbackColor whenever Shell_TrayWnd is unfocused, whereas original_fill_brush
-            // uses an unfocused-safe HostBackdrop CompositionBrush that blurs live wallpaper.
-            if (tb.taskbar_hwnd) {
-                ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Default, 0);
-            }
-            if (tb.bg_fill_shape && tb.saved_fill_original && tb.original_fill_brush) {
-                tb.bg_fill_shape->put_Fill(tb.original_fill_brush.Get());
-            }
-            if (tb.bg_fill_ui) {
-                double targetOpacity = (mode == TaskbarAppearanceMode::Acrylic) ? 0.68 : 0.42;
-                tb.bg_fill_ui->put_Opacity(targetOpacity);
-            }
         } else {
-            // Clear mode: hide XAML BackgroundFill and set transparent Win32 host layer
+            // Clear mode: pure glass transparent desktop taskbar
             if (tb.bg_fill_ui) {
                 tb.bg_fill_ui->put_Opacity(0.0);
             }
@@ -653,8 +753,6 @@ void TaskbarTapSite::HandleDesktopWindowXamlSourceAdded(InstanceHandle handle) n
     ComPtr<IDesktopWindowXamlSource> xamlSrc;
     if (FAILED(insp->QueryInterface(IID_IDesktopWindowXamlSource, xamlSrc.PutVoid())) || !xamlSrc) return;
 
-    // Always record the DesktopWindowXamlSource even if .Content is still null at Windows boot;
-    // Content is frequently assigned right after the source enters the visual tree.
     {
         std::lock_guard<std::mutex> lock(mutex_);
         bool exists = false;
@@ -730,8 +828,15 @@ void TaskbarTapSite::HandleTaskbarFrameAdded(InstanceHandle handle) noexcept {
 
     bool hasCmd = false;
     TapCommandFrame pendingCmd{};
+    TrackedTaskbar previousTb;
+    bool hadPrevious = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        auto existingIt = taskbars_.find(taskbarHwnd);
+        if (existingIt != taskbars_.end()) {
+            previousTb = std::move(existingIt->second);
+            hadPrevious = true;
+        }
         taskbars_.insert_or_assign(taskbarHwnd, tb);
         auto cmdIt = last_commands_.find(taskbarHwnd);
         if (cmdIt != last_commands_.end()) {
@@ -741,6 +846,10 @@ void TaskbarTapSite::HandleTaskbarFrameAdded(InstanceHandle handle) noexcept {
             hasCmd = true;
             pendingCmd = last_broadcast_command_;
         }
+    }
+
+    if (hadPrevious) {
+        UnregisterAttentionSurfaces(previousTb);
     }
 
     if (hasCmd) {
@@ -784,8 +893,10 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* 
     }
     if (!found) return;
 
-    // Directly attach the newly added element instead of depending solely on DFS
-    if (isSystemTray && !(elemName && (Contains(elemName, L"Language") || Contains(elemName, L"Input")))) {
+    bool isAttentionSurface = IsAttentionSurfaceName(elemName);
+    if (isAttentionSurface) {
+        TrackAttentionSurface(snapshot, insp.Get(), handle);
+    } else if (isSystemTray && !(elemName && (Contains(elemName, L"Language") || Contains(elemName, L"Input")))) {
         std::wstring cls = GetRuntimeClassNameStr(insp.Get());
         if (cls.find(L"SystemTrayFrame") != std::wstring::npos) {
             snapshot.system_tray_handle = handle;
@@ -812,7 +923,7 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* 
 
     CaptureOriginalsIfMissing(snapshot);
 
-    if (hasCmd) {
+    if (hasCmd && !isAttentionSurface) {
         ApplyStyleToTaskbar(snapshot, pendingCmd);
     }
 
@@ -826,47 +937,90 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* 
 }
 
 void TaskbarTapSite::HandleElementRemoved(InstanceHandle handle) noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
+    ComPtr<IInspectable> borderBgProp = GetBorderBackgroundProperty();
+    ComPtr<IInspectable> shapeFillProp = GetShapeFillProperty();
+    std::vector<std::pair<ComPtr<IDependencyObject2>, int64_t>> borderCallbacksToUnregister;
+    std::vector<std::pair<ComPtr<IDependencyObject2>, int64_t>> shapeCallbacksToUnregister;
 
-    for (auto it = tracked_xaml_sources_.begin(); it != tracked_xaml_sources_.end();) {
-        if (it->handle == handle) {
-            it = tracked_xaml_sources_.erase(it);
-        } else {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        for (auto it = tracked_xaml_sources_.begin(); it != tracked_xaml_sources_.end();) {
+            if (it->handle == handle) {
+                it = tracked_xaml_sources_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        auto srcIt = source_handle_to_content_id_.find(handle);
+        if (srcIt != source_handle_to_content_id_.end()) {
+            source_content_to_hwnd_.erase(srcIt->second);
+            source_handle_to_content_id_.erase(srcIt);
+        }
+
+        for (auto it = taskbars_.begin(); it != taskbars_.end();) {
+            auto& tb = it->second;
+            if (tb.frame_handle == handle) {
+                for (auto& surface : tb.attention_surfaces) {
+                    if (surface.dep2) {
+                        if (surface.border_bg_token != 0) {
+                            borderCallbacksToUnregister.emplace_back(surface.dep2, surface.border_bg_token);
+                        }
+                        if (surface.shape_fill_token != 0) {
+                            shapeCallbacksToUnregister.emplace_back(surface.dep2, surface.shape_fill_token);
+                        }
+                    }
+                }
+                it = taskbars_.erase(it);
+                continue;
+            }
+            if (tb.bg_fill_handle == handle) {
+                tb.bg_fill_handle = 0;
+                tb.bg_fill_ui.Reset();
+                tb.bg_fill_shape.Reset();
+                tb.saved_fill_original = false;
+                tb.original_fill_brush.Reset();
+            }
+            if (tb.bg_stroke_handle == handle) {
+                tb.bg_stroke_handle = 0;
+                tb.bg_stroke_ui.Reset();
+                tb.saved_stroke_original = false;
+            }
+            if (tb.system_tray_handle == handle) {
+                tb.system_tray_handle = 0;
+                tb.system_tray_fe2.Reset();
+                tb.system_tray_dep.Reset();
+                tb.saved_tray_theme_original = false;
+            }
+            for (auto ait = tb.attention_surfaces.begin(); ait != tb.attention_surfaces.end();) {
+                if (ait->handle == handle) {
+                    if (ait->dep2) {
+                        if (ait->border_bg_token != 0) {
+                            borderCallbacksToUnregister.emplace_back(ait->dep2, ait->border_bg_token);
+                        }
+                        if (ait->shape_fill_token != 0) {
+                            shapeCallbacksToUnregister.emplace_back(ait->dep2, ait->shape_fill_token);
+                        }
+                    }
+                    ait = tb.attention_surfaces.erase(ait);
+                } else {
+                    ++ait;
+                }
+            }
             ++it;
         }
     }
 
-    auto srcIt = source_handle_to_content_id_.find(handle);
-    if (srcIt != source_handle_to_content_id_.end()) {
-        source_content_to_hwnd_.erase(srcIt->second);
-        source_handle_to_content_id_.erase(srcIt);
+    if (borderBgProp) {
+        for (auto& [dep2, token] : borderCallbacksToUnregister) {
+            dep2->UnregisterPropertyChangedCallback(borderBgProp.Get(), token);
+        }
     }
-
-    for (auto it = taskbars_.begin(); it != taskbars_.end();) {
-        auto& tb = it->second;
-        if (tb.frame_handle == handle) {
-            it = taskbars_.erase(it);
-            continue;
+    if (shapeFillProp) {
+        for (auto& [dep2, token] : shapeCallbacksToUnregister) {
+            dep2->UnregisterPropertyChangedCallback(shapeFillProp.Get(), token);
         }
-        if (tb.bg_fill_handle == handle) {
-            tb.bg_fill_handle = 0;
-            tb.bg_fill_ui.Reset();
-            tb.bg_fill_shape.Reset();
-            tb.saved_fill_original = false;
-            tb.original_fill_brush.Reset();
-        }
-        if (tb.bg_stroke_handle == handle) {
-            tb.bg_stroke_handle = 0;
-            tb.bg_stroke_ui.Reset();
-            tb.saved_stroke_original = false;
-        }
-        if (tb.system_tray_handle == handle) {
-            tb.system_tray_handle = 0;
-            tb.system_tray_fe2.Reset();
-            tb.system_tray_dep.Reset();
-            tb.saved_tray_theme_original = false;
-        }
-        ++it;
     }
 }
 
@@ -893,7 +1047,6 @@ HWND TaskbarTapSite::FindTaskbarHwndForElement(IInspectable* element) noexcept {
     std::vector<void*> ancestorIds;
     ancestorIds.reserve(16);
 
-    // Walk up full ancestor chain (immune to Win11 26H2 Border->ScrollContentPresenter->ScrollViewer wrappers)
     for (int depth = 0; depth < 32 && cur; ++depth) {
         void* id = GetComIdentity(cur.Get());
         ancestorIds.push_back(id);
@@ -912,7 +1065,6 @@ HWND TaskbarTapSite::FindTaskbarHwndForElement(IInspectable* element) noexcept {
         cur = std::move(parent);
     }
 
-    // Boot-time fallback: DesktopWindowXamlSource.Content may have just been assigned after source creation
     RefreshXamlSourceContentMap();
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -949,6 +1101,8 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
             node->QueryInterface(IID_IShape, tb.bg_fill_shape.PutVoid());
         } else if (!tb.bg_stroke_ui && name == L"BackgroundStroke") {
             node->QueryInterface(IID_IUIElement, tb.bg_stroke_ui.PutVoid());
+        } else if (IsAttentionSurfaceName(name.c_str())) {
+            TrackAttentionSurface(tb, node.Get(), 0);
         } else if (name.find(L"Language") != std::wstring::npos ||
                    name.find(L"InputIndicator") != std::wstring::npos ||
                    name.find(L"Input") != std::wstring::npos ||
@@ -985,6 +1139,97 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
     }
 }
 
+void TaskbarTapSite::TrackAttentionSurface(TrackedTaskbar& tb, IInspectable* elem, InstanceHandle handle) noexcept {
+    if (!elem) return;
+
+    ComPtr<IShape> shape;
+    elem->QueryInterface(IID_IShape, shape.PutVoid());
+    ComPtr<IBorder> border;
+    if (!shape) {
+        elem->QueryInterface(IID_IBorder, border.PutVoid());
+    }
+    if (!shape && !border) {
+        return;
+    }
+
+    auto trans = EnsureTransparentBrush(tb);
+    if (!trans) return;
+
+    void* id = GetComIdentity(elem);
+    for (auto& existing : tb.attention_surfaces) {
+        if (existing.identity == id) {
+            if (existing.handle == 0 && handle != 0) {
+                existing.handle = handle;
+            }
+            if (shape) SuppressAttentionShapeIfRed(shape.Get(), trans.Get());
+            if (border) SuppressAttentionBorderIfRed(border.Get(), trans.Get());
+            return;
+        }
+    }
+
+    if (shape) SuppressAttentionShapeIfRed(shape.Get(), trans.Get());
+    if (border) SuppressAttentionBorderIfRed(border.Get(), trans.Get());
+
+    TrackedAttentionSurface item;
+    item.handle = handle;
+    item.identity = id;
+    item.shape = shape;
+    item.border = border;
+
+    if (SUCCEEDED(elem->QueryInterface(IID_IDependencyObject2, item.dep2.PutVoid())) && item.dep2) {
+        ComPtr<IDependencyPropertyChangedCallback> cb;
+        cb.Attach(new (std::nothrow) AttentionSurfaceChangedCallback(trans));
+        if (cb) {
+            if (shape) {
+                auto fillProp = GetShapeFillProperty();
+                int64_t token = 0;
+                if (fillProp && SUCCEEDED(item.dep2->RegisterPropertyChangedCallback(fillProp.Get(), cb.Get(), &token))) {
+                    item.shape_fill_token = token;
+                }
+            }
+            if (border) {
+                auto bgProp = GetBorderBackgroundProperty();
+                int64_t token = 0;
+                if (bgProp && SUCCEEDED(item.dep2->RegisterPropertyChangedCallback(bgProp.Get(), cb.Get(), &token))) {
+                    item.border_bg_token = token;
+                }
+            }
+        }
+    }
+
+    tb.attention_surfaces.push_back(std::move(item));
+}
+
+void TaskbarTapSite::UnregisterAttentionSurfaces(TrackedTaskbar& tb) noexcept {
+    auto borderBgProp = GetBorderBackgroundProperty();
+    auto shapeFillProp = GetShapeFillProperty();
+    for (auto& surface : tb.attention_surfaces) {
+        if (surface.dep2) {
+            if (borderBgProp && surface.border_bg_token != 0) {
+                surface.dep2->UnregisterPropertyChangedCallback(borderBgProp.Get(), surface.border_bg_token);
+                surface.border_bg_token = 0;
+            }
+            if (shapeFillProp && surface.shape_fill_token != 0) {
+                surface.dep2->UnregisterPropertyChangedCallback(shapeFillProp.Get(), surface.shape_fill_token);
+                surface.shape_fill_token = 0;
+            }
+        }
+    }
+    tb.attention_surfaces.clear();
+}
+
+ComPtr<IBrush> TaskbarTapSite::EnsureTransparentBrush(TrackedTaskbar& tb) noexcept {
+    if (tb.transparent_brush) return tb.transparent_brush;
+    auto factory = GetSolidBrushFactory();
+    if (!factory) return {};
+
+    ComPtr<ISolidColorBrush> b;
+    if (SUCCEEDED(factory->CreateInstanceWithColor({0, 0, 0, 0}, b.Put())) && b) {
+        b->QueryInterface(IID_IBrush, tb.transparent_brush.PutVoid());
+    }
+    return tb.transparent_brush;
+}
+
 void TaskbarTapSite::CollectImeElementsInSubtree(TrackedTaskbar& tb, IDependencyObject* subtreeRoot) noexcept {
     auto vth = GetVisualTreeHelper();
     if (!subtreeRoot || !vth) return;
@@ -995,10 +1240,6 @@ void TaskbarTapSite::CollectImeElementsInSubtree(TrackedTaskbar& tb, IDependency
     start.Attach(subtreeRoot);
     stack.push_back(std::move(start));
 
-    bool shouldDump = !tb.dumped_tray_tree && tb.system_tray_dep &&
-                      GetComIdentity(subtreeRoot) == GetComIdentity(tb.system_tray_dep.Get());
-    std::string dumpLines;
-
     int visited = 0;
     while (!stack.empty() && visited < 1024) {
         ComPtr<IDependencyObject> node = std::move(stack.back());
@@ -1008,16 +1249,6 @@ void TaskbarTapSite::CollectImeElementsInSubtree(TrackedTaskbar& tb, IDependency
         void* id = GetComIdentity(node.Get());
         std::wstring cls = GetRuntimeClassNameStr(node.Get());
         std::wstring nm = GetElementName(node.Get());
-
-        if (shouldDump && visited <= 120) {
-            auto narrow = [](const std::wstring& w) {
-                std::string s;
-                s.reserve(w.size());
-                for (wchar_t ch : w) s.push_back(ch < 128 ? static_cast<char>(ch) : '?');
-                return s;
-            };
-            dumpLines += narrow(cls) + " #" + narrow(nm) + "\n";
-        }
 
         ComPtr<ITextBlock> textBlock;
         if (SUCCEEDED(node->QueryInterface(IID_ITextBlock, textBlock.PutVoid())) && textBlock) {
@@ -1092,22 +1323,6 @@ void TaskbarTapSite::CollectImeElementsInSubtree(TrackedTaskbar& tb, IDependency
                 if (SUCCEEDED(vth->GetChild(node.Get(), i, child.Put())) && child) {
                     stack.push_back(std::move(child));
                 }
-            }
-        }
-    }
-
-    if (shouldDump) {
-        tb.dumped_tray_tree = true;
-        wchar_t localAppData[MAX_PATH]{};
-        if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0) {
-            std::wstring dir = std::wstring(localAppData) + L"\\AdaptiveTaskbar";
-            CreateDirectoryW(dir.c_str(), nullptr);
-            std::wstring path = dir + L"\\xaml_tray_dump.log";
-            HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (h != INVALID_HANDLE_VALUE) {
-                DWORD written = 0;
-                WriteFile(h, dumpLines.data(), static_cast<DWORD>(dumpLines.size()), &written, nullptr);
-                CloseHandle(h);
             }
         }
     }
@@ -1252,27 +1467,56 @@ ComPtr<ISolidColorBrushFactory> TaskbarTapSite::GetSolidBrushFactory() noexcept 
     return solid_brush_factory_;
 }
 
-ComPtr<IAcrylicBrushFactory> TaskbarTapSite::GetAcrylicBrushFactory() noexcept {
+ComPtr<IInspectable> TaskbarTapSite::GetBorderBackgroundProperty() noexcept {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (acrylic_brush_factory_) return acrylic_brush_factory_;
+        if (border_bg_property_) return border_bg_property_;
     }
 
-    static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Media.AcrylicBrush";
+    static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Controls.Border";
     HSTRING hstr = nullptr;
     if (FAILED(WindowsCreateString(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hstr))) {
         return {};
     }
-    ComPtr<IAcrylicBrushFactory> created;
-    HRESULT hr = RoGetActivationFactory(hstr, IID_IAcrylicBrushFactory, created.PutVoid());
+    ComPtr<IBorderStatics> statics;
+    HRESULT hr = RoGetActivationFactory(hstr, IID_IBorderStatics, statics.PutVoid());
     WindowsDeleteString(hstr);
-    if (FAILED(hr) || !created) return {};
+    if (FAILED(hr) || !statics) return {};
+
+    ComPtr<IInspectable> prop;
+    if (FAILED(statics->get_BackgroundProperty(prop.Put())) || !prop) return {};
 
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!acrylic_brush_factory_) {
-        acrylic_brush_factory_ = created;
+    if (!border_bg_property_) {
+        border_bg_property_ = prop;
     }
-    return acrylic_brush_factory_;
+    return border_bg_property_;
+}
+
+ComPtr<IInspectable> TaskbarTapSite::GetShapeFillProperty() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (shape_fill_property_) return shape_fill_property_;
+    }
+
+    static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Shapes.Shape";
+    HSTRING hstr = nullptr;
+    if (FAILED(WindowsCreateString(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hstr))) {
+        return {};
+    }
+    ComPtr<IShapeStatics> statics;
+    HRESULT hr = RoGetActivationFactory(hstr, IID_IShapeStatics, statics.PutVoid());
+    WindowsDeleteString(hstr);
+    if (FAILED(hr) || !statics) return {};
+
+    ComPtr<IInspectable> prop;
+    if (FAILED(statics->get_FillProperty(prop.Put())) || !prop) return {};
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!shape_fill_property_) {
+        shape_fill_property_ = prop;
+    }
+    return shape_fill_property_;
 }
 
 void* TaskbarTapSite::GetComIdentity(IUnknown* unk) noexcept {
@@ -1306,16 +1550,6 @@ void TaskbarTapSite::ApplyWindowAccent(HWND hwnd, TaskbarAppearanceMode mode, ui
             break;
         case TaskbarAppearanceMode::Solid:
             policy.AccentState = ACCENT_ENABLE_GRADIENT;
-            policy.AccentFlags = 2;
-            policy.GradientColor = ArgbToAbgr(colorArgb);
-            break;
-        case TaskbarAppearanceMode::Acrylic:
-            policy.AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND;
-            policy.AccentFlags = 2;
-            policy.GradientColor = ArgbToAbgr(colorArgb);
-            break;
-        case TaskbarAppearanceMode::Blur:
-            policy.AccentState = ACCENT_ENABLE_BLURBEHIND;
             policy.AccentFlags = 2;
             policy.GradientColor = ArgbToAbgr(colorArgb);
             break;

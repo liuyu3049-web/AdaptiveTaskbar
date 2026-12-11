@@ -62,6 +62,10 @@ public sealed class TapProtocolTests
 
         Assert.False(TapProtocol.TryDecode(valid.AsSpan(0, 23), out _));
 
+        byte[] tooLong = new byte[25];
+        valid.CopyTo(tooLong, 0);
+        Assert.False(TapProtocol.TryDecode(tooLong, out _));
+
         byte[] badMagic = (byte[])valid.Clone();
         badMagic[0] ^= 0xFF;
         Assert.False(TapProtocol.TryDecode(badMagic, out _));
