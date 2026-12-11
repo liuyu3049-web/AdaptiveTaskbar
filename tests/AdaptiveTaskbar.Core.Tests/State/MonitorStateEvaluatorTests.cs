@@ -176,6 +176,30 @@ public sealed class MonitorStateEvaluatorTests
     }
 
     [Fact]
+    public void LiveWallpaperWindowBehindProgman_DoesNotTriggerMaximized()
+    {
+        // Live wallpaper engines (e.g. Wallpaper Engine / Lively) sit BELOW Progman in Z-order
+        var desktopProgman = MakeWindow((nint)50, "explorer", "Progman", bounds: Monitor, isMaximized: false);
+        var liveWallpaper = MakeWindow((nint)51, "wallpaper64", "SDL_app", bounds: new IntRect(0, 48, 1920, 1080), isMaximized: true);
+
+        var result = MonitorStateEvaluator.Evaluate(MakeSnapshot(desktopProgman, liveWallpaper), EmptyExcluded);
+
+        Assert.Equal(MonitorEvaluationKind.Desktop, result.Kind);
+    }
+
+    [Fact]
+    public void TaskViewActiveFlagOnSnapshot_OverridesMaximizedWindowToDesktop()
+    {
+        var edge = MakeWindow((nint)1, "msedge", isMaximized: true);
+        var snapshot = new MonitorSnapshot((nint)100, Monitor, TopTaskbar, TaskbarEdge.Top, [edge], IsTaskViewActive: true);
+
+        var result = MonitorStateEvaluator.Evaluate(snapshot, EmptyExcluded);
+
+        Assert.Equal(MonitorEvaluationKind.Desktop, result.Kind);
+        Assert.True(result.FreezeSampling);
+    }
+
+    [Fact]
     public void InvisibleMinimizedCloakedToolWindows_AreIgnored()
     {
         var hidden = MakeWindow((nint)1, "a", isMaximized: true, isVisible: false);
@@ -185,7 +209,7 @@ public sealed class MonitorStateEvaluatorTests
         var desktop = MakeWindow((nint)5, "explorer", "Progman", bounds: Monitor, isMaximized: false);
         var edge = MakeWindow((nint)6, "msedge", isMaximized: true);
 
-        var result = MonitorStateEvaluator.Evaluate(MakeSnapshot(hidden, minimized, cloaked, tool, desktop, edge), EmptyExcluded);
+        var result = MonitorStateEvaluator.Evaluate(MakeSnapshot(hidden, minimized, cloaked, tool, edge, desktop), EmptyExcluded);
 
         Assert.Equal(MonitorEvaluationKind.MaximizedAdaptive, result.Kind);
         Assert.Equal((nint)6, result.TargetWindowHwnd);

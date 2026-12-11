@@ -13,6 +13,10 @@ internal sealed class TaskbarOrchestrator : IDisposable
         public MonitorEvaluationKind Kind { get; set; } = MonitorEvaluationKind.Desktop;
         public TaskbarThemeMode CurrentTheme { get; set; } = TaskbarThemeMode.Default;
         public TaskbarThemeMode LastDesktopWallpaperTheme { get; set; } = TaskbarThemeMode.Dark;
+        public TaskbarThemeMode PendingDesktopTheme { get; set; } = TaskbarThemeMode.Dark;
+        public int PendingDesktopThemeHits { get; set; }
+        public long LastDesktopSampleTick { get; set; }
+        public long LastDesktopThemeFlipTick { get; set; }
         public RgbColor? LastSampledColor { get; set; }
         public ColorTransitionController Transition { get; set; }
         public TapCommandFrame? LastSentFrame { get; set; }
@@ -311,7 +315,7 @@ internal sealed class TaskbarOrchestrator : IDisposable
             if (!_config.Enabled)
             {
                 var disabledEval = new MonitorEvaluationResult(MonitorEvaluationKind.Desktop, 0, null, FreezeSampling: false, OccludingRects: [], IsExcluded: false);
-                ApplyDesktopStyle(snapshot, disabledEval, state, forcePush);
+                ApplyDesktopStyle(snapshot, disabledEval, state, forcePush, enteringDesktop: false);
                 continue;
             }
 
@@ -331,11 +335,12 @@ internal sealed class TaskbarOrchestrator : IDisposable
 
             if (eval.Kind == MonitorEvaluationKind.Desktop)
             {
+                bool enteringDesktop = state.Kind != MonitorEvaluationKind.Desktop;
                 state.Kind = MonitorEvaluationKind.Desktop;
                 state.CurrentTheme = TaskbarThemeMode.Default;
                 state.LastSampledColor = null;
                 state.Transition.Reset();
-                ApplyDesktopStyle(snapshot, eval, state, forcePush);
+                ApplyDesktopStyle(snapshot, eval, state, forcePush, enteringDesktop);
                 continue;
             }
 
@@ -395,24 +400,64 @@ internal sealed class TaskbarOrchestrator : IDisposable
         MonitorSnapshot snapshot,
         MonitorEvaluationResult eval,
         MonitorRuntimeState state,
-        bool forcePush)
+        bool forcePush,
+        bool enteringDesktop)
     {
+        long nowMs = Environment.TickCount64;
         if (_config.DesktopTextMode == DesktopTextMode.Auto && !eval.FreezeSampling)
         {
-            var strip = DominantColorExtractor.ComputeSamplingStrip(
-                snapshot.MonitorBounds,
-                snapshot.TaskbarBounds,
-                snapshot.Edge,
-                _config.BottomTaskbarSamplingMode);
-            var sampled = _sampler.SampleStrip(strip, eval.OccludingRects);
-            if (sampled.HasValue)
+            bool shouldSample = forcePush || enteringDesktop || (nowMs - state.LastDesktopSampleTick >= 1500);
+            if (shouldSample)
             {
-                state.LastDesktopWallpaperTheme = LuminanceThemeDecider.DecideTheme(
-                    sampled.Value,
-                    state.LastDesktopWallpaperTheme,
-                    _config.LuminanceHighThreshold,
-                    _config.LuminanceLowThreshold,
-                    _config.LuminanceInitialThreshold);
+                state.LastDesktopSampleTick = nowMs;
+                var strip = DominantColorExtractor.ComputeSamplingStrip(
+                    snapshot.MonitorBounds,
+                    snapshot.TaskbarBounds,
+                    snapshot.Edge,
+                    _config.BottomTaskbarSamplingMode);
+                var sampled = _sampler.SampleStrip(strip, eval.OccludingRects);
+                if (sampled.HasValue)
+                {
+                    // Wider deadband + confirmation + cooldown prevents live-wallpaper flicker
+                    var candidate = LuminanceThemeDecider.DecideTheme(
+                        sampled.Value,
+                        state.LastDesktopWallpaperTheme,
+                        highThreshold: 0.50,
+                        lowThreshold: 0.30,
+                        initialThreshold: 0.40);
+
+                    if (candidate == state.LastDesktopWallpaperTheme)
+                    {
+                        state.PendingDesktopTheme = candidate;
+                        state.PendingDesktopThemeHits = 0;
+                    }
+                    else if (forcePush || state.LastDesktopThemeFlipTick == 0)
+                    {
+                        state.LastDesktopWallpaperTheme = candidate;
+                        state.PendingDesktopTheme = candidate;
+                        state.PendingDesktopThemeHits = 0;
+                        state.LastDesktopThemeFlipTick = nowMs;
+                    }
+                    else if (nowMs - state.LastDesktopThemeFlipTick >= 2500)
+                    {
+                        if (state.PendingDesktopTheme == candidate)
+                        {
+                            state.PendingDesktopThemeHits++;
+                        }
+                        else
+                        {
+                            state.PendingDesktopTheme = candidate;
+                            state.PendingDesktopThemeHits = 1;
+                        }
+
+                        if (state.PendingDesktopThemeHits >= 2)
+                        {
+                            state.LastDesktopWallpaperTheme = candidate;
+                            state.PendingDesktopThemeHits = 0;
+                            state.LastDesktopThemeFlipTick = nowMs;
+                        }
+                    }
+                }
             }
         }
 
@@ -429,8 +474,8 @@ internal sealed class TaskbarOrchestrator : IDisposable
         bool isLightSurface = desktopTheme == TaskbarThemeMode.Light;
         uint colorArgb = _config.DesktopStyle switch
         {
-            TaskbarAppearanceMode.Acrylic => isLightSurface ? 0x8AF4F7FCu : 0x781C2028u,
-            TaskbarAppearanceMode.Blur => isLightSurface ? 0x26FFFFFFu : 0x22202630u,
+            TaskbarAppearanceMode.Acrylic => isLightSurface ? 0xA6F4F7FCu : 0x941E222Bu,
+            TaskbarAppearanceMode.Blur => isLightSurface ? 0x48FFFFFFu : 0x441E2430u,
             _ => 0x00000000u
         };
 

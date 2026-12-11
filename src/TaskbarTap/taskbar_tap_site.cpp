@@ -643,7 +643,8 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
                     tb.bg_fill_ui->put_Opacity(1.0);
                 }
                 if (tb.taskbar_hwnd) {
-                    ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Clear, 0);
+                    // Use ACCENT_DISABLED so WinUI HostBackdrop AcrylicBrush composites real wallpaper blur
+                    ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Default, 0);
                 }
             } else {
                 // Fallback if AcrylicBrush activation fails
@@ -651,7 +652,8 @@ void TaskbarTapSite::ApplyStyleToTaskbar(TrackedTaskbar& tb, const TapCommandFra
                     tb.bg_fill_ui->put_Opacity(0.0);
                 }
                 if (tb.taskbar_hwnd) {
-                    ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Clear, 0);
+                    // Use ACCENT_DISABLED so WinUI HostBackdrop AcrylicBrush composites real wallpaper blur
+                    ApplyWindowAccent(tb.taskbar_hwnd, TaskbarAppearanceMode::Default, 0);
                 }
             }
         } else {
@@ -827,6 +829,7 @@ void TaskbarTapSite::HandleLazyChildAdded(InstanceHandle handle, const wchar_t* 
         if (cls.find(L"SystemTrayFrame") != std::wstring::npos) {
             snapshot.system_tray_handle = handle;
             insp->QueryInterface(IID_IFrameworkElement2, snapshot.system_tray_fe2.PutVoid());
+            insp->QueryInterface(IID_IDependencyObject, snapshot.system_tray_dep.PutVoid());
         }
         ComPtr<IDependencyObject> depObj;
         if (SUCCEEDED(insp->QueryInterface(IID_IDependencyObject, depObj.PutVoid())) && depObj) {
@@ -899,6 +902,7 @@ void TaskbarTapSite::HandleElementRemoved(InstanceHandle handle) noexcept {
         if (tb.system_tray_handle == handle) {
             tb.system_tray_handle = 0;
             tb.system_tray_fe2.Reset();
+            tb.system_tray_dep.Reset();
             tb.saved_tray_theme_original = false;
         }
         ++it;
@@ -987,13 +991,21 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
         } else if (name.find(L"Language") != std::wstring::npos ||
                    name.find(L"InputIndicator") != std::wstring::npos ||
                    name.find(L"Input") != std::wstring::npos ||
+                   name.find(L"TextIcon") != std::wstring::npos ||
                    name.find(L"Ime") != std::wstring::npos) {
             CollectImeElementsInSubtree(tb, node.Get());
         } else {
             std::wstring cls = GetRuntimeClassNameStr(node.Get());
-            if (!tb.system_tray_fe2 && cls.find(L"SystemTrayFrame") != std::wstring::npos) {
-                node->QueryInterface(IID_IFrameworkElement2, tb.system_tray_fe2.PutVoid());
+            if (cls.find(L"SystemTrayFrame") != std::wstring::npos) {
+                if (!tb.system_tray_fe2) {
+                    node->QueryInterface(IID_IFrameworkElement2, tb.system_tray_fe2.PutVoid());
+                }
+                if (!tb.system_tray_dep) {
+                    node->QueryInterface(IID_IDependencyObject, tb.system_tray_dep.PutVoid());
+                }
+                CollectImeElementsInSubtree(tb, node.Get());
             } else if (cls.find(L"AdaptiveTextBlock") != std::wstring::npos ||
+                       cls.find(L"TextIconContent") != std::wstring::npos ||
                        cls.find(L"Language") != std::wstring::npos ||
                        cls.find(L"Input") != std::wstring::npos) {
                 CollectImeElementsInSubtree(tb, node.Get());
@@ -1022,13 +1034,29 @@ void TaskbarTapSite::CollectImeElementsInSubtree(TrackedTaskbar& tb, IDependency
     start.Attach(subtreeRoot);
     stack.push_back(std::move(start));
 
+    bool shouldDump = !tb.dumped_tray_tree && tb.system_tray_dep &&
+                      GetComIdentity(subtreeRoot) == GetComIdentity(tb.system_tray_dep.Get());
+    std::string dumpLines;
+
     int visited = 0;
-    while (!stack.empty() && visited < 256) {
+    while (!stack.empty() && visited < 1024) {
         ComPtr<IDependencyObject> node = std::move(stack.back());
         stack.pop_back();
         ++visited;
 
         void* id = GetComIdentity(node.Get());
+        std::wstring cls = GetRuntimeClassNameStr(node.Get());
+        std::wstring nm = GetElementName(node.Get());
+
+        if (shouldDump && visited <= 120) {
+            auto narrow = [](const std::wstring& w) {
+                std::string s;
+                s.reserve(w.size());
+                for (wchar_t ch : w) s.push_back(ch < 128 ? static_cast<char>(ch) : '?');
+                return s;
+            };
+            dumpLines += narrow(cls) + " #" + narrow(nm) + "\n";
+        }
 
         ComPtr<ITextBlock> textBlock;
         if (SUCCEEDED(node->QueryInterface(IID_ITextBlock, textBlock.PutVoid())) && textBlock) {
@@ -1049,23 +1077,50 @@ void TaskbarTapSite::CollectImeElementsInSubtree(TrackedTaskbar& tb, IDependency
                 }
                 tb.ime_text_blocks.push_back(std::move(item));
             }
-        } else {
-            ComPtr<IFrameworkElement2> fe2;
-            if (SUCCEEDED(node->QueryInterface(IID_IFrameworkElement2, fe2.PutVoid())) && fe2) {
+        }
+
+        if (cls.find(L"TextIcon") != std::wstring::npos ||
+            cls.find(L"Input") != std::wstring::npos ||
+            cls.find(L"Language") != std::wstring::npos ||
+            cls.find(L"OmniButton") != std::wstring::npos ||
+            cls.find(L"AdaptiveTextBlock") != std::wstring::npos ||
+            nm.find(L"TextIcon") != std::wstring::npos ||
+            nm.find(L"Input") != std::wstring::npos ||
+            nm.find(L"Language") != std::wstring::npos) {
+            ComPtr<IControl> ctrl;
+            if (SUCCEEDED(node->QueryInterface(IID_IControl, ctrl.PutVoid())) && ctrl) {
                 bool exists = false;
-                for (const auto& existing : tb.ime_containers) {
+                for (const auto& existing : tb.ime_controls) {
                     if (existing.identity == id) {
                         exists = true;
                         break;
                     }
                 }
                 if (!exists) {
-                    TrackedImeContainer c;
-                    c.identity = id;
-                    c.fe2 = fe2;
-                    fe2->get_RequestedTheme(&c.original_theme);
-                    tb.ime_containers.push_back(std::move(c));
+                    TrackedImeControl item;
+                    item.identity = id;
+                    item.control = ctrl;
+                    ctrl->get_Foreground(item.original_foreground.Put());
+                    tb.ime_controls.push_back(std::move(item));
                 }
+            }
+        }
+
+        ComPtr<IFrameworkElement2> fe2;
+        if (SUCCEEDED(node->QueryInterface(IID_IFrameworkElement2, fe2.PutVoid())) && fe2) {
+            bool exists = false;
+            for (const auto& existing : tb.ime_containers) {
+                if (existing.identity == id) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                TrackedImeContainer c;
+                c.identity = id;
+                c.fe2 = fe2;
+                fe2->get_RequestedTheme(&c.original_theme);
+                tb.ime_containers.push_back(std::move(c));
             }
         }
 
@@ -1079,9 +1134,29 @@ void TaskbarTapSite::CollectImeElementsInSubtree(TrackedTaskbar& tb, IDependency
             }
         }
     }
+
+    if (shouldDump) {
+        tb.dumped_tray_tree = true;
+        wchar_t localAppData[MAX_PATH]{};
+        if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0) {
+            std::wstring dir = std::wstring(localAppData) + L"\\AdaptiveTaskbar";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            std::wstring path = dir + L"\\xaml_tray_dump.log";
+            HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                WriteFile(h, dumpLines.data(), static_cast<DWORD>(dumpLines.size()), &written, nullptr);
+                CloseHandle(h);
+            }
+        }
+    }
 }
 
 void TaskbarTapSite::ApplyThemeToImeElements(TrackedTaskbar& tb, ElementTheme theme) noexcept {
+    if (tb.system_tray_dep) {
+        CollectImeElementsInSubtree(tb, tb.system_tray_dep.Get());
+    }
+
     if (theme == ElementTheme::Default) {
         RestoreImeElements(tb);
         return;
@@ -1110,6 +1185,11 @@ void TaskbarTapSite::ApplyThemeToImeElements(TrackedTaskbar& tb, ElementTheme th
             c.fe2->put_RequestedTheme(theme);
         }
     }
+    for (auto& ctrl : tb.ime_controls) {
+        if (ctrl.control && fg) {
+            ctrl.control->put_Foreground(fg);
+        }
+    }
     for (auto& item : tb.ime_text_blocks) {
         if (item.fe2) {
             item.fe2->put_RequestedTheme(theme);
@@ -1124,6 +1204,11 @@ void TaskbarTapSite::RestoreImeElements(TrackedTaskbar& tb) noexcept {
     for (auto& c : tb.ime_containers) {
         if (c.fe2) {
             c.fe2->put_RequestedTheme(c.original_theme);
+        }
+    }
+    for (auto& ctrl : tb.ime_controls) {
+        if (ctrl.control && ctrl.original_foreground) {
+            ctrl.control->put_Foreground(ctrl.original_foreground.Get());
         }
     }
     for (auto& item : tb.ime_text_blocks) {

@@ -30,6 +30,17 @@ public static class MonitorStateEvaluator
         MonitorSnapshot snapshot,
         IReadOnlySet<string> excludedProcesses)
     {
+        if (snapshot.IsTaskViewActive)
+        {
+            return new MonitorEvaluationResult(
+                MonitorEvaluationKind.Desktop,
+                0,
+                null,
+                FreezeSampling: true,
+                OccludingRects: [],
+                IsExcluded: false);
+        }
+
         bool flyoutOpen = false;
         var occlusions = new List<IntRect>();
 
@@ -40,6 +51,13 @@ public static class MonitorStateEvaluator
             if (!win.IsVisible || win.IsMinimized || win.IsCloaked)
             {
                 continue;
+            }
+
+            // Reached the desktop shell layer (Progman): anything below this in Z-order
+            // is a desktop/live-wallpaper host window, never a user application window.
+            if (string.Equals(win.ClassName, "Progman", StringComparison.OrdinalIgnoreCase))
+            {
+                break;
             }
 
             if (IsTaskViewWindow(win, snapshot))

@@ -110,6 +110,8 @@ internal sealed class Win32WindowSnapshotProvider
             return true;
         }, 0);
 
+        bool isTaskViewActive = DetectTaskViewActive();
+
         var snapshots = new List<MonitorSnapshot>(monitors.Count);
         foreach (var entry in monitors.Values)
         {
@@ -120,10 +122,63 @@ internal sealed class Win32WindowSnapshotProvider
                     entry.Bounds,
                     entry.TaskbarBounds,
                     entry.Edge,
-                    entry.Windows));
+                    entry.Windows,
+                    isTaskViewActive));
             }
         }
         return snapshots;
+    }
+
+    private bool DetectTaskViewActive()
+    {
+        nint fg = NativeMethods.GetForegroundWindow();
+        if (fg == 0 || !NativeMethods.IsWindowVisible(fg))
+        {
+            return false;
+        }
+
+        var classBuf = new StringBuilder(128);
+        NativeMethods.GetClassName(fg, classBuf, classBuf.Capacity);
+        string cls = classBuf.ToString();
+
+        if (string.Equals(cls, "MultitaskingViewFrame", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        NativeMethods.GetWindowThreadProcessId(fg, out uint pid);
+        string proc = ResolveProcessName(pid);
+        if (!string.Equals(proc, "explorer", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (string.Equals(cls, "XamlExplorerHostIslandWindow", StringComparison.OrdinalIgnoreCase))
+        {
+            if (NativeMethods.GetWindowRect(fg, out NativeMethods.RECT r))
+            {
+                int w = r.Right - r.Left;
+                int h = r.Bottom - r.Top;
+                if (w >= 300 && h >= 200)
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (string.Equals(cls, "Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase))
+        {
+            var titleBuf = new StringBuilder(128);
+            NativeMethods.GetWindowText(fg, titleBuf, titleBuf.Capacity);
+            string title = titleBuf.ToString();
+            if (title.Contains("Task View", StringComparison.OrdinalIgnoreCase) ||
+                title.Contains("任务视图", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static void AttachTaskbarWindow(

@@ -74,7 +74,8 @@ public sealed record MonitorSnapshot(
     IntRect MonitorBounds,
     IntRect TaskbarBounds,
     TaskbarEdge Edge,
-    IReadOnlyList<WindowInfo> WindowsTopToBottom);
+    IReadOnlyList<WindowInfo> WindowsTopToBottom,
+    bool IsTaskViewActive = false);
 
 public sealed record MonitorEvaluationResult(
     MonitorEvaluationKind Kind,

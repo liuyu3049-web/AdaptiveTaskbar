@@ -31,6 +31,12 @@ struct TrackedImeTextBlock {
     xaml_abi::ElementTheme original_theme = xaml_abi::ElementTheme::Default;
 };
 
+struct TrackedImeControl {
+    void* identity = nullptr;
+    xaml_abi::ComPtr<xaml_abi::IControl> control;
+    xaml_abi::ComPtr<xaml_abi::IBrush> original_foreground;
+};
+
 struct TrackedImeContainer {
     void* identity = nullptr;
     xaml_abi::ComPtr<xaml_abi::IFrameworkElement2> fe2;
@@ -45,6 +51,7 @@ struct TrackedTaskbar {
     xaml_abi::InstanceHandle system_tray_handle = 0;
 
     xaml_abi::ComPtr<IInspectable> taskbar_frame;
+    xaml_abi::ComPtr<xaml_abi::IDependencyObject> system_tray_dep;
     xaml_abi::ComPtr<xaml_abi::ICoreDispatcher> dispatcher;
     xaml_abi::ComPtr<xaml_abi::IFrameworkElement2> frame_fe2;
     xaml_abi::ComPtr<xaml_abi::IFrameworkElement2> system_tray_fe2;
@@ -60,7 +67,9 @@ struct TrackedTaskbar {
     xaml_abi::ComPtr<xaml_abi::IBrush> black_text_brush;
 
     std::vector<TrackedImeTextBlock> ime_text_blocks;
+    std::vector<TrackedImeControl> ime_controls;
     std::vector<TrackedImeContainer> ime_containers;
+    bool dumped_tray_tree = false;
 
     bool saved_fill_original = false;
     bool saved_stroke_original = false;

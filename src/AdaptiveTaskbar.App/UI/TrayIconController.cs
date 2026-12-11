@@ -44,7 +44,6 @@ internal sealed class TrayIconController : IDisposable
         StyleSubMenu(desktopStyleMenu);
         AddDesktopStyleOption(desktopStyleMenu, "完全透明 (Clear)", TaskbarAppearanceMode.Clear);
         AddDesktopStyleOption(desktopStyleMenu, "亚克力磨砂 (Acrylic)", TaskbarAppearanceMode.Acrylic);
-        AddDesktopStyleOption(desktopStyleMenu, "轻透模糊 (Blur)", TaskbarAppearanceMode.Blur);
         AddDesktopStyleOption(desktopStyleMenu, "系统默认 (Default)", TaskbarAppearanceMode.Default);
 
         var desktopTextMenu = CreateMenuItem("桌面文字颜色");

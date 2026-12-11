@@ -354,6 +354,27 @@ struct ITextBlock : public IInspectable {
     virtual HRESULT STDMETHODCALLTYPE put_Foreground(IBrush* value) = 0;
 };
 
+// {A8912263-2951-4F58-A9C5-5A134EAA7F07}
+constexpr GUID IID_IControl =
+    {0xA8912263, 0x2951, 0x4F58, {0xA9, 0xC5, 0x5A, 0x13, 0x4E, 0xAA, 0x7F, 0x07}};
+
+struct IControl : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_FontSize(double* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FontSize(double value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_FontFamily(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FontFamily(IInspectable* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_FontWeight(uint16_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FontWeight(uint16_t value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_FontStyle(int* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FontStyle(int value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_FontStretch(int* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_FontStretch(int value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_CharacterSpacing(int32_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_CharacterSpacing(int32_t value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Foreground(IBrush** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Foreground(IBrush* value) = 0;
+};
+
 // {E75758C4-D25D-4B1D-971F-596F17F12BAA}
 constexpr GUID IID_IVisualTreeHelperStatics =
     {0xE75758C4, 0xD25D, 0x4B1D, {0x97, 0x1F, 0x59, 0x6F, 0x17, 0xF1, 0x2B, 0xAA}};
