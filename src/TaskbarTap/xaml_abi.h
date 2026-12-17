@@ -91,6 +91,13 @@ enum class CoreDispatcherPriority : int {
     High = 1
 };
 
+enum class AsyncStatus : int {
+    Started = 0,
+    Completed = 1,
+    Canceled = 2,
+    Error = 3
+};
+
 // {AA7A8931-80E4-4FEC-8F3B-553F87B4966E}
 constexpr GUID IID_IVisualTreeServiceCallback =
     {0xAA7A8931, 0x80E4, 0x4FEC, {0x8F, 0x3B, 0x55, 0x3F, 0x87, 0xB4, 0x96, 0x6E}};
@@ -405,6 +412,117 @@ struct IVisualTreeHelperStatics : public IInspectable {
     virtual HRESULT STDMETHODCALLTYPE GetChildrenCount(IDependencyObject* reference, int32_t* result) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetParent(IDependencyObject* reference, IDependencyObject** result) = 0;
     virtual HRESULT STDMETHODCALLTYPE DisconnectChildrenRecursive(IUIElement* element) = 0;
+};
+
+// {737EF309-EA41-4D96-A71C-98E98EFCAB07}
+constexpr GUID IID_IImageSource =
+    {0x737EF309, 0xEA41, 0x4D96, {0xA7, 0x1C, 0x98, 0xE9, 0x8E, 0xFC, 0xAB, 0x07}};
+
+struct IImageSource : public IInspectable {
+};
+
+// {495B7402-9AF3-4E50-AA90-03388F3086D2}
+constexpr GUID IID_IImage =
+    {0x495B7402, 0x9AF3, 0x4E50, {0xAA, 0x90, 0x03, 0x38, 0x8F, 0x30, 0x86, 0xD2}};
+
+struct IImage : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Source(IImageSource** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Source(IImageSource* value) = 0;
+};
+
+// {89903772-C336-43D1-9D51-C3BBD5D5D691}
+constexpr GUID IID_IImageStatics =
+    {0x89903772, 0xC336, 0x43D1, {0x9D, 0x51, 0xC3, 0xBB, 0xD5, 0xD5, 0xD6, 0x91}};
+
+struct IImageStatics : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_SourceProperty(IInspectable** value) = 0;
+};
+
+// {905A0FE0-BC53-11DF-8C49-001E4FC686DA}
+constexpr GUID IID_IBuffer =
+    {0x905A0FE0, 0xBC53, 0x11DF, {0x8C, 0x49, 0x00, 0x1E, 0x4F, 0xC6, 0x86, 0xDA}};
+
+struct IBuffer : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Capacity(uint32_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Length(uint32_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Length(uint32_t value) = 0;
+};
+
+// {905A0FEF-BC53-11DF-8C49-001E4FC686DA}
+constexpr GUID IID_IBufferByteAccess =
+    {0x905A0FEF, 0xBC53, 0x11DF, {0x8C, 0x49, 0x00, 0x1E, 0x4F, 0xC6, 0x86, 0xDA}};
+
+struct IBufferByteAccess : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Buffer(uint8_t** value) = 0;
+};
+
+struct IAsyncAction;
+
+// {A4ED5C81-76C9-40BD-8BE6-B1D90FB20AE7}
+constexpr GUID IID_IAsyncActionCompletedHandler =
+    {0xA4ED5C81, 0x76C9, 0x40BD, {0x8B, 0xE6, 0xB1, 0xD9, 0x0F, 0xB2, 0x0A, 0xE7}};
+
+struct IAsyncActionCompletedHandler : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Invoke(IAsyncAction* action, AsyncStatus status) = 0;
+};
+
+// {5A648006-843A-4DA9-865B-9D26E5DFAD7B}
+constexpr GUID IID_IAsyncAction =
+    {0x5A648006, 0x843A, 0x4DA9, {0x86, 0x5B, 0x9D, 0x26, 0xE5, 0xDF, 0xAD, 0x7B}};
+
+struct IAsyncAction : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE put_Completed(IAsyncActionCompletedHandler* handler) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Completed(IAsyncActionCompletedHandler** handler) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetResults(void) = 0;
+};
+
+struct IAsyncOperation_IBuffer;
+
+// {51C3D2FD-B8A1-5620-B746-7EE6D533ACA3}
+constexpr GUID IID_IAsyncOperationCompletedHandler_IBuffer =
+    {0x51C3D2FD, 0xB8A1, 0x5620, {0xB7, 0x46, 0x7E, 0xE6, 0xD5, 0x33, 0xAC, 0xA3}};
+
+struct IAsyncOperationCompletedHandler_IBuffer : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Invoke(IAsyncOperation_IBuffer* op, AsyncStatus status) = 0;
+};
+
+// {3BEE8834-B9A7-5A80-A746-5EF097227878}
+constexpr GUID IID_IAsyncOperation_IBuffer =
+    {0x3BEE8834, 0xB9A7, 0x5A80, {0xA7, 0x46, 0x5E, 0xF0, 0x97, 0x22, 0x78, 0x78}};
+
+struct IAsyncOperation_IBuffer : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE put_Completed(IAsyncOperationCompletedHandler_IBuffer* handler) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Completed(IAsyncOperationCompletedHandler_IBuffer** handler) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetResults(IBuffer** results) = 0;
+};
+
+// {500DEE81-893C-4C0A-8FEC-4678AC717589}
+constexpr GUID IID_IRenderTargetBitmap =
+    {0x500DEE81, 0x893C, 0x4C0A, {0x8F, 0xEC, 0x46, 0x78, 0xAC, 0x71, 0x75, 0x89}};
+
+struct IRenderTargetBitmap : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_PixelWidth(int32_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_PixelHeight(int32_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RenderAsync(IUIElement* element, IAsyncAction** returnValue) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RenderScaledAsync(IUIElement* element, int32_t scaledWidth, int32_t scaledHeight, IAsyncAction** returnValue) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPixelsAsync(IAsyncOperation_IBuffer** returnValue) = 0;
+};
+
+// {BF0B7E6F-DF7C-4A85-8413-A1216285835C}
+constexpr GUID IID_IWriteableBitmap =
+    {0xBF0B7E6F, 0xDF7C, 0x4A85, {0x84, 0x13, 0xA1, 0x21, 0x62, 0x85, 0x83, 0x5C}};
+
+struct IWriteableBitmap : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_PixelBuffer(IBuffer** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Invalidate(void) = 0;
+};
+
+// {5563EBB1-3EF2-42C5-9C6D-1CF5DCC041FF}
+constexpr GUID IID_IWriteableBitmapFactory =
+    {0x5563EBB1, 0x3EF2, 0x42C5, {0x9C, 0x6D, 0x1C, 0xF5, 0xDC, 0xC0, 0x41, 0xFF}};
+
+struct IWriteableBitmapFactory : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE CreateInstanceWithDimensions(int32_t pixelWidth, int32_t pixelHeight, IWriteableBitmap** value) = 0;
 };
 
 // Minimal RAII COM smart pointer (zero external WRL/ATL dependency)
