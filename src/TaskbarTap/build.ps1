@@ -42,7 +42,7 @@ Write-Host "[TaskbarTap] Building TaskbarTap.dll (x64)..."
     "$PSScriptRoot\taskbar_tap_site.cpp" `
     "$PSScriptRoot\TaskbarTap.def" `
     -static-libgcc -static-libstdc++ `
-    -lole32 -loleaut32 -luuid -luser32 -lruntimeobject `
+    -lole32 -loleaut32 -luuid -luser32 -ladvapi32 -lruntimeobject `
     -o $dllOut
 if ($LASTEXITCODE -ne 0) { throw "TaskbarTap.dll build failed" }
 

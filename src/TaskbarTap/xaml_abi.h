@@ -64,6 +64,17 @@ struct WinUIPoint {
     float Y;
 };
 
+struct WinUIVector2 {
+    float X;
+    float Y;
+};
+
+struct WinUIVector3 {
+    float X;
+    float Y;
+    float Z;
+};
+
 struct WinUIRect {
     float X;
     float Y;
@@ -89,13 +100,6 @@ enum class CoreDispatcherPriority : int {
     Low = -1,
     Normal = 0,
     High = 1
-};
-
-enum class AsyncStatus : int {
-    Started = 0,
-    Completed = 1,
-    Canceled = 2,
-    Error = 3
 };
 
 // {AA7A8931-80E4-4FEC-8F3B-553F87B4966E}
@@ -438,91 +442,165 @@ struct IImageStatics : public IInspectable {
     virtual HRESULT STDMETHODCALLTYPE get_SourceProperty(IInspectable** value) = 0;
 };
 
-// {905A0FE0-BC53-11DF-8C49-001E4FC686DA}
-constexpr GUID IID_IBuffer =
-    {0x905A0FE0, 0xBC53, 0x11DF, {0x8C, 0x49, 0x00, 0x1E, 0x4F, 0xC6, 0x86, 0xDA}};
+struct ICompositionBrush;
+struct ICompositionColorBrush;
+struct ICompositionMaskBrush;
+struct IVisual;
+struct ISpriteVisual;
+struct ICompositor;
 
-struct IBuffer : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE get_Capacity(uint32_t* value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Length(uint32_t* value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE put_Length(uint32_t value) = 0;
+// {AB0D7608-30C0-40E9-B568-B60A6BD1FB46}
+constexpr GUID IID_ICompositionBrush =
+    {0xAB0D7608, 0x30C0, 0x40E9, {0xB5, 0x68, 0xB6, 0x0A, 0x6B, 0xD1, 0xFB, 0x46}};
+
+struct ICompositionBrush : public IInspectable {
 };
 
-// {905A0FEF-BC53-11DF-8C49-001E4FC686DA}
-constexpr GUID IID_IBufferByteAccess =
-    {0x905A0FEF, 0xBC53, 0x11DF, {0x8C, 0x49, 0x00, 0x1E, 0x4F, 0xC6, 0x86, 0xDA}};
+// {2B264C5E-BF35-4831-8642-CF70C20FFF2F}
+constexpr GUID IID_ICompositionColorBrush =
+    {0x2B264C5E, 0xBF35, 0x4831, {0x86, 0x42, 0xCF, 0x70, 0xC2, 0x0F, 0xFF, 0x2F}};
 
-struct IBufferByteAccess : public IUnknown {
-    virtual HRESULT STDMETHODCALLTYPE Buffer(uint8_t** value) = 0;
+struct ICompositionColorBrush : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Color(WinUIColor* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Color(WinUIColor value) = 0;
 };
 
-struct IAsyncAction;
+// {522CF09E-BE6B-4F41-BE49-F9226D471B4A}
+constexpr GUID IID_ICompositionMaskBrush =
+    {0x522CF09E, 0xBE6B, 0x4F41, {0xBE, 0x49, 0xF9, 0x22, 0x6D, 0x47, 0x1B, 0x4A}};
 
-// {A4ED5C81-76C9-40BD-8BE6-B1D90FB20AE7}
-constexpr GUID IID_IAsyncActionCompletedHandler =
-    {0xA4ED5C81, 0x76C9, 0x40BD, {0x8B, 0xE6, 0xB1, 0xD9, 0x0F, 0xB2, 0x0A, 0xE7}};
-
-struct IAsyncActionCompletedHandler : public IUnknown {
-    virtual HRESULT STDMETHODCALLTYPE Invoke(IAsyncAction* action, AsyncStatus status) = 0;
+struct ICompositionMaskBrush : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Mask(ICompositionBrush** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Mask(ICompositionBrush* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Source(ICompositionBrush** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Source(ICompositionBrush* value) = 0;
 };
 
-// {5A648006-843A-4DA9-865B-9D26E5DFAD7B}
-constexpr GUID IID_IAsyncAction =
-    {0x5A648006, 0x843A, 0x4DA9, {0x86, 0x5B, 0x9D, 0x26, 0xE5, 0xDF, 0xAD, 0x7B}};
+// {06EBE792-47C2-4D92-A488-8CD685D06ACA}
+constexpr GUID IID_IImage3 =
+    {0x06EBE792, 0x47C2, 0x4D92, {0xA4, 0x88, 0x8C, 0xD6, 0x85, 0xD0, 0x6A, 0xCA}};
 
-struct IAsyncAction : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE put_Completed(IAsyncActionCompletedHandler* handler) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Completed(IAsyncActionCompletedHandler** handler) = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetResults(void) = 0;
+struct IImage3 : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE GetAlphaMask(ICompositionBrush** value) = 0;
 };
 
-struct IAsyncOperation_IBuffer;
+// {BCB4AD45-7609-4550-934F-16002A68FDED}
+constexpr GUID IID_ICompositionObject =
+    {0xBCB4AD45, 0x7609, 0x4550, {0x93, 0x4F, 0x16, 0x00, 0x2A, 0x68, 0xFD, 0xED}};
 
-// {51C3D2FD-B8A1-5620-B746-7EE6D533ACA3}
-constexpr GUID IID_IAsyncOperationCompletedHandler_IBuffer =
-    {0x51C3D2FD, 0xB8A1, 0x5620, {0xB7, 0x46, 0x7E, 0xE6, 0xD5, 0x33, 0xAC, 0xA3}};
-
-struct IAsyncOperationCompletedHandler_IBuffer : public IUnknown {
-    virtual HRESULT STDMETHODCALLTYPE Invoke(IAsyncOperation_IBuffer* op, AsyncStatus status) = 0;
+struct ICompositionObject : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Compositor(ICompositor** value) = 0;
 };
 
-// {3BEE8834-B9A7-5A80-A746-5EF097227878}
-constexpr GUID IID_IAsyncOperation_IBuffer =
-    {0x3BEE8834, 0xB9A7, 0x5A80, {0xA7, 0x46, 0x5E, 0xF0, 0x97, 0x22, 0x78, 0x78}};
+// {117E202D-A859-4C89-873B-C2AA566788E3}
+constexpr GUID IID_IVisual =
+    {0x117E202D, 0xA859, 0x4C89, {0x87, 0x3B, 0xC2, 0xAA, 0x56, 0x67, 0x88, 0xE3}};
 
-struct IAsyncOperation_IBuffer : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE put_Completed(IAsyncOperationCompletedHandler_IBuffer* handler) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Completed(IAsyncOperationCompletedHandler_IBuffer** handler) = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetResults(IBuffer** results) = 0;
+struct IVisual : public IInspectable {
 };
 
-// {500DEE81-893C-4C0A-8FEC-4678AC717589}
-constexpr GUID IID_IRenderTargetBitmap =
-    {0x500DEE81, 0x893C, 0x4C0A, {0x8F, 0xEC, 0x46, 0x78, 0xAC, 0x71, 0x75, 0x89}};
+// {3052B611-56C3-4C3E-8BF3-F6E1AD473F06}
+constexpr GUID IID_IVisual2 =
+    {0x3052B611, 0x56C3, 0x4C3E, {0x8B, 0xF3, 0xF6, 0xE1, 0xAD, 0x47, 0x3F, 0x06}};
 
-struct IRenderTargetBitmap : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE get_PixelWidth(int32_t* value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_PixelHeight(int32_t* value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE RenderAsync(IUIElement* element, IAsyncAction** returnValue) = 0;
-    virtual HRESULT STDMETHODCALLTYPE RenderScaledAsync(IUIElement* element, int32_t scaledWidth, int32_t scaledHeight, IAsyncAction** returnValue) = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetPixelsAsync(IAsyncOperation_IBuffer** returnValue) = 0;
+struct IVisual2 : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_ParentForTransform(IVisual** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_ParentForTransform(IVisual* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_RelativeOffsetAdjustment(WinUIVector3* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_RelativeOffsetAdjustment(WinUIVector3 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_RelativeSizeAdjustment(WinUIVector2* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_RelativeSizeAdjustment(WinUIVector2 value) = 0;
 };
 
-// {BF0B7E6F-DF7C-4A85-8413-A1216285835C}
-constexpr GUID IID_IWriteableBitmap =
-    {0xBF0B7E6F, 0xDF7C, 0x4A85, {0x84, 0x13, 0xA1, 0x21, 0x62, 0x85, 0x83, 0x5C}};
+// {08E05581-1AD1-4F97-9757-402D76E4233B}
+constexpr GUID IID_ISpriteVisual =
+    {0x08E05581, 0x1AD1, 0x4F97, {0x97, 0x57, 0x40, 0x2D, 0x76, 0xE4, 0x23, 0x3B}};
 
-struct IWriteableBitmap : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE get_PixelBuffer(IBuffer** value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE Invalidate(void) = 0;
+struct ISpriteVisual : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Brush(ICompositionBrush** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Brush(ICompositionBrush* value) = 0;
 };
 
-// {5563EBB1-3EF2-42C5-9C6D-1CF5DCC041FF}
-constexpr GUID IID_IWriteableBitmapFactory =
-    {0x5563EBB1, 0x3EF2, 0x42C5, {0x9C, 0x6D, 0x1C, 0xF5, 0xDC, 0xC0, 0x41, 0xFF}};
+// {B403CA50-7F8C-4E83-985F-CC45060036D8}
+constexpr GUID IID_ICompositor =
+    {0xB403CA50, 0x7F8C, 0x4E83, {0x98, 0x5F, 0xCC, 0x45, 0x06, 0x00, 0x36, 0xD8}};
 
-struct IWriteableBitmapFactory : public IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE CreateInstanceWithDimensions(int32_t pixelWidth, int32_t pixelHeight, IWriteableBitmap** value) = 0;
+struct ICompositor : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE CreateColorKeyFrameAnimation(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateColorBrush(ICompositionColorBrush** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateColorBrushWithColor(WinUIColor color, ICompositionColorBrush** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateContainerVisual(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateCubicBezierEasingFunction(WinUIVector2 cp1, WinUIVector2 cp2, IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateEffectFactory(IInspectable* graphicsEffect, IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateEffectFactoryWithProperties(IInspectable* graphicsEffect, IInspectable* animatableProperties, IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateExpressionAnimation(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateExpressionAnimationWithExpression(HSTRING expression, IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInsetClip(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInsetClipWithInsets(float l, float t, float r, float b, IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateLinearEasingFunction(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreatePropertySet(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateQuaternionKeyFrameAnimation(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateScalarKeyFrameAnimation(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateScopedBatch(int batchType, IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateSpriteVisual(ISpriteVisual** result) = 0;
+};
+
+// {735081DC-5E24-45DA-A38F-E32CC349A9A0}
+constexpr GUID IID_ICompositor2 =
+    {0x735081DC, 0x5E24, 0x45DA, {0xA3, 0x8F, 0xE3, 0x2C, 0xC3, 0x49, 0xA9, 0xA0}};
+
+struct ICompositor2 : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE CreateAmbientLight(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateAnimationGroup(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateBackdropBrush(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateDistantLight(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateDropShadow(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateImplicitAnimationCollection(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateLayerVisual(IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateMaskBrush(ICompositionMaskBrush** result) = 0;
+};
+
+// {08C92B38-EC99-4C55-BC85-A1C180B27646}
+constexpr GUID IID_IElementCompositionPreviewStatics =
+    {0x08C92B38, 0xEC99, 0x4C55, {0xBC, 0x85, 0xA1, 0xC1, 0x80, 0xB2, 0x76, 0x46}};
+
+struct IElementCompositionPreviewStatics : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE GetElementVisual(IUIElement* element, IVisual** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetElementChildVisual(IUIElement* element, IVisual** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetElementChildVisual(IUIElement* element, IVisual* visual) = 0;
+};
+
+// {B618FD7B-32D0-4970-9C42-7C039AC7BE78}
+constexpr GUID IID_IAutomationPropertiesStatics =
+    {0xB618FD7B, 0x32D0, 0x4970, {0x9C, 0x42, 0x7C, 0x03, 0x9A, 0xC7, 0xBE, 0x78}};
+
+struct IAutomationPropertiesStatics : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_AcceleratorKeyProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetAcceleratorKey(IDependencyObject* element, HSTRING* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetAcceleratorKey(IDependencyObject* element, HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_AccessKeyProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetAccessKey(IDependencyObject* element, HSTRING* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetAccessKey(IDependencyObject* element, HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_AutomationIdProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetAutomationId(IDependencyObject* element, HSTRING* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetAutomationId(IDependencyObject* element, HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_HelpTextProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetHelpText(IDependencyObject* element, HSTRING* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetHelpText(IDependencyObject* element, HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_IsRequiredForFormProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetIsRequiredForForm(IDependencyObject* element, boolean* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetIsRequiredForForm(IDependencyObject* element, boolean value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_ItemStatusProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetItemStatus(IDependencyObject* element, HSTRING* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetItemStatus(IDependencyObject* element, HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_ItemTypeProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetItemType(IDependencyObject* element, HSTRING* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetItemType(IDependencyObject* element, HSTRING value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_LabeledByProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetLabeledBy(IDependencyObject* element, IUIElement** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetLabeledBy(IDependencyObject* element, IUIElement* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_NameProperty(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetName(IDependencyObject* element, HSTRING* value) = 0;
 };
 
 // Minimal RAII COM smart pointer (zero external WRL/ATL dependency)

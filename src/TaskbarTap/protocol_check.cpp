@@ -1,10 +1,8 @@
 #include "protocol.h"
-#include "tray_icon_classifier.h"
+#include "ime_icon_matcher.h"
 
-#include <cassert>
 #include <cstdio>
 #include <cstring>
-#include <vector>
 
 int main() {
     using namespace adaptive_taskbar;
@@ -46,60 +44,25 @@ int main() {
         return 3;
     }
 
-    // Verify monochrome tray icon classifier & premultiplied BGRA8 inversion
-    {
-        // 1. Dark monochrome icon (e.g., WeType black "中" with anti-aliased alpha)
-        std::vector<uint8_t> darkIcon(16 * 4, 0);
-        for (size_t i = 0; i < 12; ++i) {
-            darkIcon[i * 4 + 0] = 0;
-            darkIcon[i * 4 + 1] = 0;
-            darkIcon[i * 4 + 2] = 0;
-            darkIcon[i * 4 + 3] = 200;
-        }
-        std::vector<uint8_t> inv;
-        auto cls = ClassifyAndInvertTrayPixels(darkIcon.data(), static_cast<uint32_t>(darkIcon.size()), inv);
-        if (cls != TrayImageClass::DarkMonochrome || inv[0] != 200 || inv[1] != 200 || inv[2] != 200 || inv[3] != 200 || inv[15 * 4 + 3] != 0) {
-            std::fprintf(stderr, "FAIL: dark monochrome inversion mismatch\n");
-            return 4;
-        }
-
-        // 2. Light monochrome icon -> inverted to dark
-        std::vector<uint8_t> lightIcon(16 * 4, 0);
-        for (size_t i = 0; i < 12; ++i) {
-            lightIcon[i * 4 + 0] = 240;
-            lightIcon[i * 4 + 1] = 240;
-            lightIcon[i * 4 + 2] = 240;
-            lightIcon[i * 4 + 3] = 240;
-        }
-        cls = ClassifyAndInvertTrayPixels(lightIcon.data(), static_cast<uint32_t>(lightIcon.size()), inv);
-        if (cls != TrayImageClass::LightMonochrome || inv[0] != 0 || inv[1] != 0 || inv[2] != 0 || inv[3] != 240) {
-            std::fprintf(stderr, "FAIL: light monochrome inversion mismatch\n");
-            return 5;
-        }
-
-        // 3. Colorful icon (e.g., green PixPin P) -> Colorful, untouched
-        std::vector<uint8_t> greenIcon(16 * 4, 0);
-        for (size_t i = 0; i < 12; ++i) {
-            greenIcon[i * 4 + 0] = 115;
-            greenIcon[i * 4 + 1] = 195;
-            greenIcon[i * 4 + 2] = 10;
-            greenIcon[i * 4 + 3] = 255;
-        }
-        cls = ClassifyAndInvertTrayPixels(greenIcon.data(), static_cast<uint32_t>(greenIcon.size()), inv);
-        if (cls != TrayImageClass::Colorful) {
-            std::fprintf(stderr, "FAIL: colorful icon misclassified\n");
-            return 6;
-        }
-
-        // 4. Blank icon -> Unclassified
-        std::vector<uint8_t> blankIcon(16 * 4, 0);
-        cls = ClassifyAndInvertTrayPixels(blankIcon.data(), static_cast<uint32_t>(blankIcon.size()), inv);
-        if (cls != TrayImageClass::Unclassified) {
-            std::fprintf(stderr, "FAIL: blank icon misclassified\n");
-            return 7;
-        }
+    // Verify IME icon matcher (WeType / Sogou / Windows Input Indicator vs colorful non-IME tray apps)
+    if (!IsImeClassName(L"SystemTray.LanguageImageIconContent") ||
+        !IsImeClassName(L"SystemTray.IMEButton") ||
+        IsImeClassName(L"SystemTray.ImageIconContent")) {
+        std::fprintf(stderr, "FAIL: IsImeClassName mismatch\n");
+        return 4;
+    }
+    if (!IsImeAutomationName(L"\u5FAE\u4FE1\u8F93\u5165\u6CD5") ||  // 微信输入法
+        !IsImeAutomationName(L"WeType") ||
+        !IsImeAutomationName(L"\u4E2D") ||                          // 中
+        !IsImeAutomationName(L"Windows IME") ||
+        IsImeAutomationName(L"\u5FAE\u4FE1") ||                     // 微信 (chat app must NOT match)
+        IsImeAutomationName(L"PixPin") ||
+        IsImeAutomationName(L"Time and date") ||
+        IsImeAutomationName(L"AdaptiveTaskbar")) {
+        std::fprintf(stderr, "FAIL: IsImeAutomationName mismatch\n");
+        return 5;
     }
 
-    std::printf("PASS: TaskbarTap protocol layout (24 bytes) & monochrome tray classifier verified\n");
+    std::printf("PASS: TaskbarTap protocol layout (24 bytes) & IME matcher verified\n");
     return 0;
 }

@@ -236,13 +236,19 @@ private:
     bool suppress_stroke_ = false;
 };
 
-thread_local bool g_inOwnTrayImageSwap = false;
-
-struct OwnTrayImageSwapGuard {
-    bool prev;
-    OwnTrayImageSwapGuard() noexcept : prev(g_inOwnTrayImageSwap) { g_inOwnTrayImageSwap = true; }
-    ~OwnTrayImageSwapGuard() noexcept { g_inOwnTrayImageSwap = prev; }
-};
+bool QuerySystemUsesLightTheme() noexcept {
+    DWORD val = 1;
+    DWORD size = sizeof(val);
+    LONG rc = RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"SystemUsesLightTheme",
+        RRF_RT_REG_DWORD,
+        nullptr,
+        &val,
+        &size);
+    return (rc == ERROR_SUCCESS) ? (val != 0) : true;
+}
 
 class LambdaPropertyChangedCallback final : public IDependencyPropertyChangedCallback {
 public:
@@ -278,7 +284,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE Invoke(IDependencyObject* /*sender*/, IInspectable* /*dp*/) override {
         try {
-            if (!g_inOwnTrayImageSwap && fn_) fn_();
+            if (fn_) fn_();
         } catch (...) {
         }
         return S_OK;
@@ -288,98 +294,6 @@ private:
     std::atomic<long> ref_count_{1};
     TaskbarTapSite* owner_ = nullptr;
     std::function<void()> fn_;
-};
-
-class LambdaAsyncActionCompletedHandler final : public IAsyncActionCompletedHandler {
-public:
-    LambdaAsyncActionCompletedHandler(TaskbarTapSite* owner, std::function<void(IAsyncAction*, AsyncStatus)> fn) noexcept
-        : owner_(owner), fn_(std::move(fn)) {
-        if (owner_) owner_->AddRef();
-    }
-
-    ~LambdaAsyncActionCompletedHandler() noexcept {
-        if (owner_) {
-            owner_->Release();
-            owner_ = nullptr;
-        }
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
-        if (!ppvObject) return E_POINTER;
-        if (riid == IID_IUnknown || riid == IID_IAsyncActionCompletedHandler || riid == IID_IAgileObject) {
-            *ppvObject = static_cast<IAsyncActionCompletedHandler*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppvObject = nullptr;
-        return E_NOINTERFACE;
-    }
-
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref_count_); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG c = static_cast<ULONG>(--ref_count_);
-        if (c == 0) delete this;
-        return c;
-    }
-
-    HRESULT STDMETHODCALLTYPE Invoke(IAsyncAction* action, AsyncStatus status) override {
-        try {
-            if (fn_) fn_(action, status);
-        } catch (...) {
-        }
-        return S_OK;
-    }
-
-private:
-    std::atomic<long> ref_count_{1};
-    TaskbarTapSite* owner_ = nullptr;
-    std::function<void(IAsyncAction*, AsyncStatus)> fn_;
-};
-
-class LambdaBufferOpCompletedHandler final : public IAsyncOperationCompletedHandler_IBuffer {
-public:
-    LambdaBufferOpCompletedHandler(TaskbarTapSite* owner, std::function<void(IAsyncOperation_IBuffer*, AsyncStatus)> fn) noexcept
-        : owner_(owner), fn_(std::move(fn)) {
-        if (owner_) owner_->AddRef();
-    }
-
-    ~LambdaBufferOpCompletedHandler() noexcept {
-        if (owner_) {
-            owner_->Release();
-            owner_ = nullptr;
-        }
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
-        if (!ppvObject) return E_POINTER;
-        if (riid == IID_IUnknown || riid == IID_IAsyncOperationCompletedHandler_IBuffer || riid == IID_IAgileObject) {
-            *ppvObject = static_cast<IAsyncOperationCompletedHandler_IBuffer*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppvObject = nullptr;
-        return E_NOINTERFACE;
-    }
-
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref_count_); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG c = static_cast<ULONG>(--ref_count_);
-        if (c == 0) delete this;
-        return c;
-    }
-
-    HRESULT STDMETHODCALLTYPE Invoke(IAsyncOperation_IBuffer* op, AsyncStatus status) override {
-        try {
-            if (fn_) fn_(op, status);
-        } catch (...) {
-        }
-        return S_OK;
-    }
-
-private:
-    std::atomic<long> ref_count_{1};
-    TaskbarTapSite* owner_ = nullptr;
-    std::function<void(IAsyncOperation_IBuffer*, AsyncStatus)> fn_;
 };
 
 // Agile WinRT callback owning TaskbarTapSite via RAII so refcounts never leak on teardown.
@@ -1339,14 +1253,35 @@ void TaskbarTapSite::PopulateTaskbarChildren(TrackedTaskbar& tb) noexcept {
     auto vth = GetVisualTreeHelper();
     if (!tb.taskbar_frame || !vth) return;
 
-    ComPtr<IDependencyObject> root;
-    if (FAILED(tb.taskbar_frame->QueryInterface(IID_IDependencyObject, root.PutVoid())) || !root) return;
-
     std::vector<ComPtr<IDependencyObject>> stack;
-    stack.push_back(root);
+    ComPtr<IDependencyObject> root;
+    if (SUCCEEDED(tb.taskbar_frame->QueryInterface(IID_IDependencyObject, root.PutVoid())) && root) {
+        stack.push_back(std::move(root));
+    }
+
+    // Also inspect all DesktopWindowXamlSource roots belonging to this taskbar HWND so sibling
+    // SystemTrayFrame islands (NotifyIconStack / IMEButton) are always discovered.
+    std::vector<TrackedXamlSource> sources;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& s : tracked_xaml_sources_) {
+            if (s.taskbar_hwnd == tb.taskbar_hwnd && s.source) {
+                sources.push_back(s);
+            }
+        }
+    }
+    for (auto& s : sources) {
+        ComPtr<IUIElement> content;
+        if (SUCCEEDED(s.source->get_Content(content.Put())) && content) {
+            ComPtr<IDependencyObject> contentDep;
+            if (SUCCEEDED(content->QueryInterface(IID_IDependencyObject, contentDep.PutVoid())) && contentDep) {
+                stack.push_back(std::move(contentDep));
+            }
+        }
+    }
 
     int visited = 0;
-    while (!stack.empty() && visited < 4096) {
+    while (!stack.empty() && visited < 6144) {
         ComPtr<IDependencyObject> node = std::move(stack.back());
         stack.pop_back();
         ++visited;
@@ -1623,7 +1558,7 @@ void TaskbarTapSite::CollectImeElementsInSubtree(TrackedTaskbar& tb, IDependency
     stack.push_back(std::move(start));
 
     int visited = 0;
-    while (!stack.empty() && visited < 1024) {
+    while (!stack.empty() && visited < 4096) {
         ComPtr<IDependencyObject> node = std::move(stack.back());
         stack.pop_back();
         ++visited;
@@ -1784,13 +1719,55 @@ void TaskbarTapSite::RestoreImeElements(TrackedTaskbar& tb) noexcept {
     }
 }
 
+bool TaskbarTapSite::IsImeTrayImage(IDependencyObject* imgDep) noexcept {
+    auto vth = GetVisualTreeHelper();
+    if (!imgDep || !vth) return false;
+    auto autoProps = GetAutomationProperties();
+
+    ComPtr<IDependencyObject> cur;
+    imgDep->AddRef();
+    cur.Attach(imgDep);
+
+    for (int depth = 0; depth < 14 && cur; ++depth) {
+        std::wstring cls = GetRuntimeClassNameStr(cur.Get());
+        if (IsImeClassName(cls)) {
+            return true;
+        }
+        if (autoProps) {
+            HSTRING hName = nullptr;
+            if (SUCCEEDED(autoProps->GetName(cur.Get(), &hName)) && hName) {
+                UINT32 len = 0;
+                const wchar_t* raw = WindowsGetStringRawBuffer(hName, &len);
+                std::wstring autoName = raw ? std::wstring(raw, len) : std::wstring();
+                WindowsDeleteString(hName);
+                if (IsImeAutomationName(autoName)) {
+                    return true;
+                }
+            }
+        }
+        if (cls.find(L"SystemTrayFrame") != std::wstring::npos) {
+            break;
+        }
+        ComPtr<IDependencyObject> parent;
+        if (FAILED(vth->GetParent(cur.Get(), parent.Put())) || !parent) {
+            break;
+        }
+        cur = std::move(parent);
+    }
+    return false;
+}
+
 void TaskbarTapSite::TrackTrayImage(TrackedTaskbar& tb, IInspectable* elem, InstanceHandle handle) noexcept {
     if (!elem || !tb.taskbar_hwnd) return;
 
     ComPtr<IImage> img;
     if (FAILED(elem->QueryInterface(IID_IImage, img.PutVoid())) || !img) return;
+    ComPtr<IImage3> img3;
+    if (FAILED(elem->QueryInterface(IID_IImage3, img3.PutVoid())) || !img3) return;
     ComPtr<IUIElement> ui;
     if (FAILED(elem->QueryInterface(IID_IUIElement, ui.PutVoid())) || !ui) return;
+    ComPtr<IDependencyObject> dep;
+    if (FAILED(elem->QueryInterface(IID_IDependencyObject, dep.PutVoid())) || !dep) return;
 
     void* id = GetComIdentity(elem);
     for (auto& existing : tb.tray_images) {
@@ -1798,17 +1775,8 @@ void TaskbarTapSite::TrackTrayImage(TrackedTaskbar& tb, IInspectable* elem, Inst
             if (existing.handle == 0 && handle != 0) {
                 existing.handle = handle;
             }
-            ComPtr<IImageSource> curSrc;
-            if (SUCCEEDED(img->get_Source(curSrc.Put())) && curSrc) {
-                if (!IsSameComObject(curSrc.Get(), existing.original_source.Get()) &&
-                    !IsSameComObject(curSrc.Get(), existing.inverted_source.Get())) {
-                    existing.original_source = curSrc;
-                    existing.inverted_source.Reset();
-                    existing.classification = TrayImageClass::Unclassified;
-                    existing.capture_in_flight = false;
-                    existing.empty_retries = 0;
-                    ++existing.generation;
-                }
+            if (!existing.is_ime_icon) {
+                existing.is_ime_icon = IsImeTrayImage(dep.Get());
             }
             return;
         }
@@ -1818,8 +1786,10 @@ void TaskbarTapSite::TrackTrayImage(TrackedTaskbar& tb, IInspectable* elem, Inst
     item.handle = handle;
     item.identity = id;
     item.image = img;
+    item.image3 = img3;
     item.ui_element = ui;
-    img->get_Source(item.original_source.Put());
+    item.dep_obj = dep;
+    item.is_ime_icon = IsImeTrayImage(dep.Get());
 
     auto srcProp = GetImageSourceProperty();
     if (srcProp && SUCCEEDED(elem->QueryInterface(IID_IDependencyObject2, item.dep2.PutVoid())) && item.dep2) {
@@ -1839,258 +1809,100 @@ void TaskbarTapSite::TrackTrayImage(TrackedTaskbar& tb, IInspectable* elem, Inst
     tb.tray_images.push_back(std::move(item));
 }
 
-void TaskbarTapSite::ApplySingleTrayImageTheme(TrackedTrayImage& item, ElementTheme theme) noexcept {
-    if (!item.image || !item.original_source) return;
+void TaskbarTapSite::ApplySingleTrayImageOverlay(
+    TrackedTrayImage& item,
+    ElementTheme theme,
+    bool systemUsesLightTheme) noexcept {
+    if (!item.ui_element || !item.image3) return;
 
-    IImageSource* desired = item.original_source.Get();
-    if (item.classification == TrayImageClass::DarkMonochrome &&
-        theme == ElementTheme::Dark &&
-        item.inverted_source) {
-        desired = item.inverted_source.Get();
-    } else if (item.classification == TrayImageClass::LightMonochrome &&
-               theme == ElementTheme::Light &&
-               item.inverted_source) {
-        desired = item.inverted_source.Get();
+    auto preview = GetElementCompositionPreview();
+    if (!preview) return;
+
+    if (!item.is_ime_icon && item.dep_obj) {
+        item.is_ime_icon = IsImeTrayImage(item.dep_obj.Get());
     }
-
-    ComPtr<IImageSource> current;
-    if (SUCCEEDED(item.image->get_Source(current.Put())) && IsSameComObject(current.Get(), desired)) {
+    if (!item.is_ime_icon) {
         return;
     }
 
-    OwnTrayImageSwapGuard guard;
-    item.image->put_Source(desired);
+    // Native WeType / third-party IME icons follow SystemUsesLightTheme:
+    //   - System Light Mode (1) -> native icon is BLACK -> overlay WHITE when taskbar is Dark.
+    //   - System Dark Mode  (0) -> native icon is WHITE -> overlay DARK  when taskbar is Light.
+    bool needWhite = systemUsesLightTheme && (theme == ElementTheme::Dark);
+    bool needDark = !systemUsesLightTheme && (theme == ElementTheme::Light);
+
+    if (!needWhite && !needDark) {
+        if (item.overlay_attached) {
+            preview->SetElementChildVisual(item.ui_element.Get(), nullptr);
+            item.overlay_attached = false;
+        }
+        return;
+    }
+
+    ComPtr<ICompositionBrush> alphaMask;
+    if (FAILED(item.image3->GetAlphaMask(alphaMask.Put())) || !alphaMask) {
+        return;
+    }
+
+    WinUIColor tintColor = needWhite ? WinUIColor{255, 255, 255, 255} : WinUIColor{255, 20, 20, 20};
+
+    if (!item.overlay_visual || !item.mask_brush || !item.tint_brush) {
+        ComPtr<IVisual> hostVisual;
+        if (FAILED(preview->GetElementVisual(item.ui_element.Get(), hostVisual.Put())) || !hostVisual) return;
+
+        ComPtr<ICompositionObject> compObj;
+        if (FAILED(hostVisual->QueryInterface(IID_ICompositionObject, compObj.PutVoid())) || !compObj) return;
+
+        ComPtr<ICompositor> compositor;
+        if (FAILED(compObj->get_Compositor(compositor.Put())) || !compositor) return;
+
+        ComPtr<ICompositor2> compositor2;
+        if (FAILED(compositor->QueryInterface(IID_ICompositor2, compositor2.PutVoid())) || !compositor2) return;
+
+        ComPtr<ICompositionColorBrush> colorBrush;
+        if (FAILED(compositor->CreateColorBrush(colorBrush.Put())) || !colorBrush) return;
+        colorBrush->put_Color(tintColor);
+
+        ComPtr<ICompositionBrush> colorBrushBase;
+        if (FAILED(colorBrush->QueryInterface(IID_ICompositionBrush, colorBrushBase.PutVoid())) || !colorBrushBase) return;
+
+        ComPtr<ICompositionMaskBrush> maskBrush;
+        if (FAILED(compositor2->CreateMaskBrush(maskBrush.Put())) || !maskBrush) return;
+        maskBrush->put_Source(colorBrushBase.Get());
+        maskBrush->put_Mask(alphaMask.Get());
+
+        ComPtr<ICompositionBrush> maskBrushBase;
+        if (FAILED(maskBrush->QueryInterface(IID_ICompositionBrush, maskBrushBase.PutVoid())) || !maskBrushBase) return;
+
+        ComPtr<ISpriteVisual> sprite;
+        if (FAILED(compositor->CreateSpriteVisual(sprite.Put())) || !sprite) return;
+        sprite->put_Brush(maskBrushBase.Get());
+
+        ComPtr<IVisual2> spriteVis2;
+        if (SUCCEEDED(sprite->QueryInterface(IID_IVisual2, spriteVis2.PutVoid())) && spriteVis2) {
+            spriteVis2->put_RelativeSizeAdjustment({1.0f, 1.0f});
+        }
+
+        ComPtr<IVisual> spriteVis;
+        if (FAILED(sprite->QueryInterface(IID_IVisual, spriteVis.PutVoid())) || !spriteVis) return;
+
+        item.tint_brush = std::move(colorBrush);
+        item.mask_brush = std::move(maskBrush);
+        item.overlay_visual = std::move(spriteVis);
+    } else {
+        item.tint_brush->put_Color(tintColor);
+        item.mask_brush->put_Mask(alphaMask.Get());
+    }
+
+    if (SUCCEEDED(preview->SetElementChildVisual(item.ui_element.Get(), item.overlay_visual.Get()))) {
+        item.overlay_attached = true;
+    }
 }
 
 void TaskbarTapSite::ApplyThemeToTrayImages(TrackedTaskbar& tb, ElementTheme theme) noexcept {
+    bool systemUsesLightTheme = QuerySystemUsesLightTheme();
     for (auto& item : tb.tray_images) {
-        if (!item.image) continue;
-
-        if (!item.original_source) {
-            item.image->get_Source(item.original_source.Put());
-        }
-        if (!item.original_source) continue;
-
-        if (theme == ElementTheme::Default) {
-            ApplySingleTrayImageTheme(item, ElementTheme::Default);
-            continue;
-        }
-
-        if (item.classification == TrayImageClass::Unclassified) {
-            if (!item.capture_in_flight && item.empty_retries < 6 && tb.dispatcher) {
-                StartTrayImageCapture(tb.taskbar_hwnd, tb.dispatcher, item);
-            }
-        } else {
-            ApplySingleTrayImageTheme(item, theme);
-        }
-    }
-}
-
-void TaskbarTapSite::StartTrayImageCapture(
-    HWND taskbarHwnd,
-    ComPtr<ICoreDispatcher> dispatcher,
-    TrackedTrayImage& item) noexcept {
-    if (!item.ui_element || !item.image || !item.original_source || !dispatcher) return;
-
-    // Ensure the original source is currently rendered before capturing pixels.
-    {
-        ComPtr<IImageSource> cur;
-        if (SUCCEEDED(item.image->get_Source(cur.Put())) &&
-            !IsSameComObject(cur.Get(), item.original_source.Get())) {
-            OwnTrayImageSwapGuard guard;
-            item.image->put_Source(item.original_source.Get());
-        }
-    }
-
-    static constexpr wchar_t kRtbClass[] = L"Windows.UI.Xaml.Media.Imaging.RenderTargetBitmap";
-    HSTRING hstr = nullptr;
-    if (FAILED(WindowsCreateString(kRtbClass, static_cast<UINT32>(std::wcslen(kRtbClass)), &hstr))) {
-        return;
-    }
-    ComPtr<IInspectable> rtbInsp;
-    HRESULT hr = RoActivateInstance(hstr, rtbInsp.Put());
-    WindowsDeleteString(hstr);
-    if (FAILED(hr) || !rtbInsp) return;
-
-    ComPtr<IRenderTargetBitmap> rtb;
-    if (FAILED(rtbInsp->QueryInterface(IID_IRenderTargetBitmap, rtb.PutVoid())) || !rtb) return;
-
-    ComPtr<IAsyncAction> renderAction;
-    if (FAILED(rtb->RenderAsync(item.ui_element.Get(), renderAction.Put())) || !renderAction) {
-        return;
-    }
-
-    item.capture_in_flight = true;
-    void* imageIdentity = item.identity;
-    uint64_t expectedGen = item.generation;
-
-    auto dispatchFinish = [this, taskbarHwnd, dispatcher, imageIdentity, expectedGen](
-                              TrayImageClass cls,
-                              int32_t w,
-                              int32_t h,
-                              std::vector<uint8_t> invPixels) {
-        ComPtr<IDispatchedHandler> uiHandler;
-        uiHandler.Attach(new (std::nothrow) LambdaDispatchedHandler(
-            this,
-            [this, taskbarHwnd, imageIdentity, expectedGen, cls, w, h, pixels = std::move(invPixels)]() mutable {
-                FinishTrayImageCaptureOnUiThread(taskbarHwnd, imageIdentity, expectedGen, cls, w, h, std::move(pixels));
-            }));
-        if (uiHandler) {
-            ComPtr<IInspectable> asyncAct;
-            dispatcher->RunAsync(CoreDispatcherPriority::Normal, uiHandler.Get(), asyncAct.Put());
-        }
-    };
-
-    ComPtr<IAsyncActionCompletedHandler> renderCompleted;
-    renderCompleted.Attach(new (std::nothrow) LambdaAsyncActionCompletedHandler(
-        this,
-        [this, dispatcher, rtb, dispatchFinish](IAsyncAction* action, AsyncStatus status) {
-            if (!action || status != AsyncStatus::Completed || FAILED(action->GetResults())) {
-                dispatchFinish(TrayImageClass::Unclassified, 0, 0, {});
-                return;
-            }
-
-            auto readPixelsOnUiThread = [this, rtb, dispatchFinish]() {
-                int32_t pw = 0;
-                int32_t ph = 0;
-                if (FAILED(rtb->get_PixelWidth(&pw)) || FAILED(rtb->get_PixelHeight(&ph)) || pw <= 0 || ph <= 0 || pw > 256 || ph > 256) {
-                    dispatchFinish(TrayImageClass::Unclassified, 0, 0, {});
-                    return;
-                }
-
-                ComPtr<IAsyncOperation_IBuffer> pixelsOp;
-                if (FAILED(rtb->GetPixelsAsync(pixelsOp.Put())) || !pixelsOp) {
-                    dispatchFinish(TrayImageClass::Unclassified, 0, 0, {});
-                    return;
-                }
-
-                ComPtr<IAsyncOperationCompletedHandler_IBuffer> pixCompleted;
-                pixCompleted.Attach(new (std::nothrow) LambdaBufferOpCompletedHandler(
-                    this,
-                    [pw, ph, dispatchFinish](IAsyncOperation_IBuffer* op, AsyncStatus opStatus) {
-                        if (!op || opStatus != AsyncStatus::Completed) {
-                            dispatchFinish(TrayImageClass::Unclassified, 0, 0, {});
-                            return;
-                        }
-                        ComPtr<IBuffer> buf;
-                        if (FAILED(op->GetResults(buf.Put())) || !buf) {
-                            dispatchFinish(TrayImageClass::Unclassified, 0, 0, {});
-                            return;
-                        }
-                        uint32_t byteLen = 0;
-                        if (FAILED(buf->get_Length(&byteLen)) || byteLen < static_cast<uint32_t>(pw * ph * 4)) {
-                            dispatchFinish(TrayImageClass::Unclassified, 0, 0, {});
-                            return;
-                        }
-                        ComPtr<IBufferByteAccess> byteAccess;
-                        if (FAILED(buf->QueryInterface(IID_IBufferByteAccess, byteAccess.PutVoid())) || !byteAccess) {
-                            dispatchFinish(TrayImageClass::Unclassified, 0, 0, {});
-                            return;
-                        }
-                        uint8_t* raw = nullptr;
-                        if (FAILED(byteAccess->Buffer(&raw)) || !raw) {
-                            dispatchFinish(TrayImageClass::Unclassified, 0, 0, {});
-                            return;
-                        }
-
-                        std::vector<uint8_t> inverted;
-                        TrayImageClass cls = ClassifyAndInvertTrayPixels(raw, byteLen, inverted);
-                        dispatchFinish(cls, pw, ph, std::move(inverted));
-                    }));
-
-                if (!pixCompleted || FAILED(pixelsOp->put_Completed(pixCompleted.Get()))) {
-                    dispatchFinish(TrayImageClass::Unclassified, 0, 0, {});
-                }
-            };
-
-            boolean hasAccess = FALSE;
-            if (SUCCEEDED(dispatcher->get_HasThreadAccess(&hasAccess)) && hasAccess) {
-                readPixelsOnUiThread();
-            } else {
-                ComPtr<IDispatchedHandler> uiRead;
-                uiRead.Attach(new (std::nothrow) LambdaDispatchedHandler(this, std::move(readPixelsOnUiThread)));
-                if (uiRead) {
-                    ComPtr<IInspectable> asyncAct;
-                    dispatcher->RunAsync(CoreDispatcherPriority::Normal, uiRead.Get(), asyncAct.Put());
-                }
-            }
-        }));
-
-    if (!renderCompleted || FAILED(renderAction->put_Completed(renderCompleted.Get()))) {
-        item.capture_in_flight = false;
-    }
-}
-
-void TaskbarTapSite::FinishTrayImageCaptureOnUiThread(
-    HWND taskbarHwnd,
-    void* imageIdentity,
-    uint64_t expectedGeneration,
-    TrayImageClass classification,
-    int32_t width,
-    int32_t height,
-    std::vector<uint8_t> invertedPixels) noexcept {
-    try {
-        TrackedTaskbar snapshot;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            auto it = taskbars_.find(taskbarHwnd);
-            if (it == taskbars_.end()) return;
-            snapshot = it->second;
-        }
-
-        bool modified = false;
-        for (auto& item : snapshot.tray_images) {
-            if (item.identity != imageIdentity) continue;
-            if (item.generation != expectedGeneration) break;
-
-            item.capture_in_flight = false;
-            modified = true;
-
-            if (classification == TrayImageClass::Unclassified) {
-                ++item.empty_retries;
-                break;
-            }
-
-            item.classification = classification;
-            if ((classification == TrayImageClass::DarkMonochrome ||
-                 classification == TrayImageClass::LightMonochrome) &&
-                width > 0 && height > 0 &&
-                invertedPixels.size() >= static_cast<size_t>(width) * static_cast<size_t>(height) * 4) {
-                auto wbFactory = GetWriteableBitmapFactory();
-                if (wbFactory) {
-                    ComPtr<IWriteableBitmap> wb;
-                    if (SUCCEEDED(wbFactory->CreateInstanceWithDimensions(width, height, wb.Put())) && wb) {
-                        ComPtr<IBuffer> dstBuf;
-                        if (SUCCEEDED(wb->get_PixelBuffer(dstBuf.Put())) && dstBuf) {
-                            ComPtr<IBufferByteAccess> dstAccess;
-                            uint8_t* dstRaw = nullptr;
-                            uint32_t dstCap = 0;
-                            if (SUCCEEDED(dstBuf->get_Capacity(&dstCap)) &&
-                                dstCap >= invertedPixels.size() &&
-                                SUCCEEDED(dstBuf->QueryInterface(IID_IBufferByteAccess, dstAccess.PutVoid())) &&
-                                dstAccess &&
-                                SUCCEEDED(dstAccess->Buffer(&dstRaw)) && dstRaw) {
-                                std::memcpy(dstRaw, invertedPixels.data(), invertedPixels.size());
-                                wb->Invalidate();
-                                wb->QueryInterface(IID_IImageSource, item.inverted_source.PutVoid());
-                            }
-                        }
-                    }
-                }
-            }
-
-            ApplySingleTrayImageTheme(item, snapshot.current_theme);
-            break;
-        }
-
-        if (modified) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            auto it = taskbars_.find(taskbarHwnd);
-            if (it != taskbars_.end() && it->second.frame_handle == snapshot.frame_handle) {
-                it->second = std::move(snapshot);
-            }
-        }
-    } catch (...) {
+        ApplySingleTrayImageOverlay(item, theme, systemUsesLightTheme);
     }
 }
 
@@ -2104,30 +1916,12 @@ void TaskbarTapSite::OnTrayImageSourceChanged(HWND taskbarHwnd, void* imageIdent
             snapshot = it->second;
         }
 
+        bool systemUsesLightTheme = QuerySystemUsesLightTheme();
         bool modified = false;
         for (auto& item : snapshot.tray_images) {
-            if (item.identity != imageIdentity || !item.image) continue;
-
-            ComPtr<IImageSource> curSrc;
-            if (FAILED(item.image->get_Source(curSrc.Put()))) break;
-
-            if (IsSameComObject(curSrc.Get(), item.original_source.Get()) ||
-                IsSameComObject(curSrc.Get(), item.inverted_source.Get())) {
-                break;
-            }
-
-            // External update (e.g. WeType switched 中 <-> 英): reset classification and re-capture.
-            item.original_source = curSrc;
-            item.inverted_source.Reset();
-            item.classification = TrayImageClass::Unclassified;
-            item.capture_in_flight = false;
-            item.empty_retries = 0;
-            ++item.generation;
+            if (item.identity != imageIdentity) continue;
+            ApplySingleTrayImageOverlay(item, snapshot.current_theme, systemUsesLightTheme);
             modified = true;
-
-            if (snapshot.current_theme != ElementTheme::Default && item.original_source && snapshot.dispatcher) {
-                StartTrayImageCapture(taskbarHwnd, snapshot.dispatcher, item);
-            }
             break;
         }
 
@@ -2143,11 +1937,12 @@ void TaskbarTapSite::OnTrayImageSourceChanged(HWND taskbarHwnd, void* imageIdent
 }
 
 void TaskbarTapSite::RestoreAndUnregisterTrayImages(TrackedTaskbar& tb) noexcept {
+    auto preview = GetElementCompositionPreview();
     auto srcProp = GetImageSourceProperty();
     for (auto& item : tb.tray_images) {
-        if (item.image && item.original_source) {
-            OwnTrayImageSwapGuard guard;
-            item.image->put_Source(item.original_source.Get());
+        if (preview && item.ui_element && item.overlay_attached) {
+            preview->SetElementChildVisual(item.ui_element.Get(), nullptr);
+            item.overlay_attached = false;
         }
         if (srcProp && item.dep2 && item.source_callback_token != 0) {
             item.dep2->UnregisterPropertyChangedCallback(srcProp.Get(), item.source_callback_token);
@@ -2223,27 +2018,50 @@ ComPtr<ISolidColorBrushFactory> TaskbarTapSite::GetSolidBrushFactory() noexcept 
     return solid_brush_factory_;
 }
 
-ComPtr<IWriteableBitmapFactory> TaskbarTapSite::GetWriteableBitmapFactory() noexcept {
+ComPtr<IElementCompositionPreviewStatics> TaskbarTapSite::GetElementCompositionPreview() noexcept {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (writeable_bitmap_factory_) return writeable_bitmap_factory_;
+        if (comp_preview_statics_) return comp_preview_statics_;
     }
 
-    static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Media.Imaging.WriteableBitmap";
+    static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Hosting.ElementCompositionPreview";
     HSTRING hstr = nullptr;
     if (FAILED(WindowsCreateString(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hstr))) {
         return {};
     }
-    ComPtr<IWriteableBitmapFactory> created;
-    HRESULT hr = RoGetActivationFactory(hstr, IID_IWriteableBitmapFactory, created.PutVoid());
+    ComPtr<IElementCompositionPreviewStatics> created;
+    HRESULT hr = RoGetActivationFactory(hstr, IID_IElementCompositionPreviewStatics, created.PutVoid());
     WindowsDeleteString(hstr);
     if (FAILED(hr) || !created) return {};
 
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!writeable_bitmap_factory_) {
-        writeable_bitmap_factory_ = created;
+    if (!comp_preview_statics_) {
+        comp_preview_statics_ = created;
     }
-    return writeable_bitmap_factory_;
+    return comp_preview_statics_;
+}
+
+ComPtr<IAutomationPropertiesStatics> TaskbarTapSite::GetAutomationProperties() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (automation_props_statics_) return automation_props_statics_;
+    }
+
+    static constexpr wchar_t kClassName[] = L"Windows.UI.Xaml.Automation.AutomationProperties";
+    HSTRING hstr = nullptr;
+    if (FAILED(WindowsCreateString(kClassName, static_cast<UINT32>(std::wcslen(kClassName)), &hstr))) {
+        return {};
+    }
+    ComPtr<IAutomationPropertiesStatics> created;
+    HRESULT hr = RoGetActivationFactory(hstr, IID_IAutomationPropertiesStatics, created.PutVoid());
+    WindowsDeleteString(hstr);
+    if (FAILED(hr) || !created) return {};
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!automation_props_statics_) {
+        automation_props_statics_ = created;
+    }
+    return automation_props_statics_;
 }
 
 ComPtr<IInspectable> TaskbarTapSite::GetImageSourceProperty() noexcept {
