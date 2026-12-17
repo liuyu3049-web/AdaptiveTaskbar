@@ -1,5 +1,4 @@
 #include "protocol.h"
-#include "ime_icon_matcher.h"
 
 #include <cstdio>
 #include <cstring>
@@ -44,25 +43,6 @@ int main() {
         return 3;
     }
 
-    // Verify IME icon matcher (WeType / Sogou / Windows Input Indicator vs colorful non-IME tray apps)
-    if (!IsImeClassName(L"SystemTray.LanguageImageIconContent") ||
-        !IsImeClassName(L"SystemTray.IMEButton") ||
-        IsImeClassName(L"SystemTray.ImageIconContent")) {
-        std::fprintf(stderr, "FAIL: IsImeClassName mismatch\n");
-        return 4;
-    }
-    if (!IsImeAutomationName(L"\u5FAE\u4FE1\u8F93\u5165\u6CD5") ||  // 微信输入法
-        !IsImeAutomationName(L"WeType") ||
-        !IsImeAutomationName(L"\u4E2D") ||                          // 中
-        !IsImeAutomationName(L"Windows IME") ||
-        IsImeAutomationName(L"\u5FAE\u4FE1") ||                     // 微信 (chat app must NOT match)
-        IsImeAutomationName(L"PixPin") ||
-        IsImeAutomationName(L"Time and date") ||
-        IsImeAutomationName(L"AdaptiveTaskbar")) {
-        std::fprintf(stderr, "FAIL: IsImeAutomationName mismatch\n");
-        return 5;
-    }
-
-    std::printf("PASS: TaskbarTap protocol layout (24 bytes) & IME matcher verified\n");
+    std::printf("PASS: TaskbarTap protocol layout verified (24 bytes)\n");
     return 0;
 }

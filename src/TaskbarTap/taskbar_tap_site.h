@@ -1,7 +1,6 @@
 #pragma once
 
 #include "protocol.h"
-#include "ime_icon_matcher.h"
 #include "xaml_abi.h"
 
 #include <atomic>
@@ -57,22 +56,6 @@ struct TrackedStrokeElement {
     double original_opacity = 1.0;
 };
 
-struct TrackedTrayImage {
-    xaml_abi::InstanceHandle handle = 0;
-    void* identity = nullptr;
-    xaml_abi::ComPtr<xaml_abi::IImage> image;
-    xaml_abi::ComPtr<xaml_abi::IImage3> image3;
-    xaml_abi::ComPtr<xaml_abi::IUIElement> ui_element;
-    xaml_abi::ComPtr<xaml_abi::IDependencyObject> dep_obj;
-    xaml_abi::ComPtr<xaml_abi::IDependencyObject2> dep2;
-    xaml_abi::ComPtr<xaml_abi::ICompositionMaskBrush> mask_brush;
-    xaml_abi::ComPtr<xaml_abi::ICompositionColorBrush> tint_brush;
-    xaml_abi::ComPtr<xaml_abi::IVisual> overlay_visual;
-    int64_t source_callback_token = 0;
-    bool is_ime_icon = false;
-    bool overlay_attached = false;
-};
-
 struct TrackedAttentionSurface {
     xaml_abi::InstanceHandle handle = 0;
     void* identity = nullptr;
@@ -111,10 +94,7 @@ struct TrackedTaskbar {
     std::vector<TrackedImeTextBlock> ime_text_blocks;
     std::vector<TrackedImeControl> ime_controls;
     std::vector<TrackedImeContainer> ime_containers;
-    std::vector<TrackedTrayImage> tray_images;
     std::vector<TrackedAttentionSurface> attention_surfaces;
-
-    xaml_abi::ElementTheme current_theme = xaml_abi::ElementTheme::Default;
 
     bool saved_fill_original = false;
     bool saved_frame_theme_original = false;
@@ -175,13 +155,6 @@ private:
     void ApplyThemeToImeElements(TrackedTaskbar& tb, xaml_abi::ElementTheme theme) noexcept;
     void RestoreImeElements(TrackedTaskbar& tb) noexcept;
 
-    void TrackTrayImage(TrackedTaskbar& tb, IInspectable* elem, xaml_abi::InstanceHandle handle) noexcept;
-    bool IsImeTrayImage(xaml_abi::IDependencyObject* imgDep) noexcept;
-    void ApplyThemeToTrayImages(TrackedTaskbar& tb, xaml_abi::ElementTheme theme) noexcept;
-    void ApplySingleTrayImageOverlay(TrackedTrayImage& item, xaml_abi::ElementTheme theme, bool systemUsesLightTheme) noexcept;
-    void OnTrayImageSourceChanged(HWND taskbarHwnd, void* imageIdentity) noexcept;
-    void RestoreAndUnregisterTrayImages(TrackedTaskbar& tb) noexcept;
-
     void TrackStrokeElement(TrackedTaskbar& tb, IInspectable* elem, xaml_abi::InstanceHandle handle, bool isScreenEdge) noexcept;
     void ApplyDividerStyle(TrackedTaskbar& tb, bool hideBorder, xaml_abi::ElementTheme theme) noexcept;
     void RestoreStrokeElements(TrackedTaskbar& tb) noexcept;
@@ -192,9 +165,6 @@ private:
 
     xaml_abi::ComPtr<xaml_abi::IVisualTreeHelperStatics> GetVisualTreeHelper() noexcept;
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrushFactory> GetSolidBrushFactory() noexcept;
-    xaml_abi::ComPtr<xaml_abi::IElementCompositionPreviewStatics> GetElementCompositionPreview() noexcept;
-    xaml_abi::ComPtr<xaml_abi::IAutomationPropertiesStatics> GetAutomationProperties() noexcept;
-    xaml_abi::ComPtr<IInspectable> GetImageSourceProperty() noexcept;
     xaml_abi::ComPtr<IInspectable> GetBorderBackgroundProperty() noexcept;
     xaml_abi::ComPtr<IInspectable> GetBorderBorderBrushProperty() noexcept;
     xaml_abi::ComPtr<IInspectable> GetShapeFillProperty() noexcept;
@@ -212,9 +182,6 @@ private:
     xaml_abi::ComPtr<xaml_abi::IVisualTreeService> visual_tree_service_;
     xaml_abi::ComPtr<xaml_abi::IVisualTreeHelperStatics> vth_statics_;
     xaml_abi::ComPtr<xaml_abi::ISolidColorBrushFactory> solid_brush_factory_;
-    xaml_abi::ComPtr<xaml_abi::IElementCompositionPreviewStatics> comp_preview_statics_;
-    xaml_abi::ComPtr<xaml_abi::IAutomationPropertiesStatics> automation_props_statics_;
-    xaml_abi::ComPtr<IInspectable> image_source_property_;
     xaml_abi::ComPtr<IInspectable> border_bg_property_;
     xaml_abi::ComPtr<IInspectable> border_brush_property_;
     xaml_abi::ComPtr<IInspectable> shape_fill_property_;
